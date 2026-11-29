@@ -204,6 +204,9 @@ export function altmanZ(
 export interface BeneishResult extends ScoreResult {
   variables: Record<string, number | null>;
   flagged: boolean | null;
+  /** Which published variant produced `value`: the 8-variable (1999) model or
+   *  the 5-variable (1997) fallback used when SG&A / accruals are not tagged. */
+  variant: "eight" | "five" | null;
 }
 
 export function beneishMScore(annual: AnnualRow[]): BeneishResult {
@@ -253,30 +256,55 @@ export function beneishMScore(annual: AnnualRow[]): BeneishResult {
   for (const [k, v] of Object.entries(variables)) if (v === null) missing.push(k);
   const required: Array<keyof typeof variables> = ["DSRI", "GMI", "AQI", "SGI", "DEPI", "SGAI", "TATA", "LVGI"];
   const complete = required.every((k) => variables[k] !== null);
-  const value = complete
-    ? -4.84 +
-      0.92 * variables.DSRI! +
-      0.528 * variables.GMI! +
-      0.404 * variables.AQI! +
-      0.892 * variables.SGI! +
-      0.115 * variables.DEPI! -
-      0.172 * variables.SGAI! +
-      4.679 * variables.TATA! -
-      0.327 * variables.LVGI!
-    : null;
+  // The 5-variable model (Beneish 1997) drops SGAI, TATA and LVGI. It is the
+  // published fallback for filers that do not tag SG&A consistently — before
+  // this, an untagged SG&A made the manipulation screen silently unavailable on
+  // a large share of registrants. Coefficients are the published ones.
+  const fiveRequired: Array<keyof typeof variables> = ["DSRI", "GMI", "AQI", "SGI", "DEPI"];
+  const fiveComplete = fiveRequired.every((k) => variables[k] !== null);
+  const variant: BeneishResult["variant"] = complete ? "eight" : fiveComplete ? "five" : null;
+  const value =
+    variant === "eight"
+      ? -4.84 +
+        0.92 * variables.DSRI! +
+        0.528 * variables.GMI! +
+        0.404 * variables.AQI! +
+        0.892 * variables.SGI! +
+        0.115 * variables.DEPI! -
+        0.172 * variables.SGAI! +
+        4.679 * variables.TATA! -
+        0.327 * variables.LVGI!
+      : variant === "five"
+        ? -6.065 +
+          0.823 * variables.DSRI! +
+          0.906 * variables.GMI! +
+          0.593 * variables.AQI! +
+          0.717 * variables.SGI! +
+          0.107 * variables.DEPI!
+        : null;
 
+  // Both variants use −2.22 here. The literature also applies −1.78 (Beneish
+  // 2013) and −2.76 (Roxas 2011) to the 5-variable score; none of them is a
+  // probability, so the threshold is stated with the number.
+  const CUTOFF = -2.22;
   return {
-    label: "Beneish M-score",
+    label: variant === "five" ? "Beneish M-score (5-variable)" : "Beneish M-score",
     value,
-    zone: value === null ? null : value > -2.22 ? "possible manipulation" : "not flagged",
-    flagged: value === null ? null : value > -2.22,
-    basis: "8-variable model; > −2.22 is the conventional flag. Higher = more likely to be manipulating.",
+    zone: value === null ? null : value > CUTOFF ? "possible manipulation" : "not flagged",
+    flagged: value === null ? null : value > CUTOFF,
+    basis:
+      variant === "five"
+        ? "5-variable model (no SG&A, accruals or leverage); > −2.22 is the conventional flag. Higher = more likely to be manipulating."
+        : "8-variable model; > −2.22 is the conventional flag. Higher = more likely to be manipulating.",
     missing,
     notes: [
       "AQI uses current assets + PP&E only (long-term investments are not in the dataset).",
-      "TATA uses (net income − CFO)/assets; SGAI needs SG&A, which many filers tag inconsistently.",
+      variant === "five"
+        ? "SG&A is not tagged by this filer, so the 5-variable model is used; it is less sensitive to accrual manipulation than the 8-variable one."
+        : "TATA uses (net income − CFO)/assets; SGAI needs SG&A, which many filers tag inconsistently.",
     ],
     variables,
+    variant,
   };
 }
 
@@ -400,11 +428,19 @@ export function grahamCriteria(annual: AnnualRow[], price: number | null, market
     wc !== null && nz(cur?.debt) ? cur.debt <= wc : null,
     wc !== null && nz(cur?.debt) ? `debt ${fmtMoney(cur.debt)} vs WC ${fmtMoney(wc)}` : "debt or working capital unavailable",
   );
-  const positiveYears = annual.slice(0, Math.min(10, annual.length)).filter((r) => nz(r.netIncome) && r.netIncome > 0).length;
+  // "Ten years" means ten consecutive fiscal years, not ten rows: a filer that
+  // skipped a year would otherwise pass a decade test with a hole in it.
+  const decade =
+    annual.length >= 10 && annual[0] && annual[9] && annual[0].fy - annual[9].fy >= 9
+      ? annual.slice(0, 10)
+      : null;
+  const positiveYears = decade ? decade.filter((r) => nz(r.netIncome) && r.netIncome > 0).length : null;
   add(
     "Positive earnings in each of the past 10 years",
-    annual.filter((r) => nz(r.netIncome)).length >= 10 ? positiveYears === 10 : null,
-    annual.length >= 10 ? `${positiveYears} of ${annual.length} years positive` : `only ${annual.length} annual periods available`,
+    positiveYears === null ? null : positiveYears === 10,
+    positiveYears === null
+      ? af("needs 10 consecutive fiscal years (have {n} statements spanning {s} years)", annual.length, annual.length >= 2 ? annual[0].fy - annual[annual.length - 1].fy : 0)
+      : `${positiveYears} of 10 fiscal years positive`,
   );
   const epsCur = cur?.epsDiluted ?? null;
   const epsThreeAvg = average(annual.slice(0, 3).map((r) => r.epsDiluted));
@@ -430,9 +466,9 @@ export function grahamCriteria(annual: AnnualRow[], price: number | null, market
   add(
     "Earnings growth ≥ 1/3 over 10 years",
     null,
-    annual.length >= 10
+    decade
       ? "requires the 3-year average EPS ten years earlier and the dividend history"
-      : `needs 10 annual periods (have ${annual.length})`,
+      : `needs 10 consecutive fiscal years (have ${annual.length})`,
   );
 
   const available = checks.filter((c) => c.pass !== null);
@@ -477,16 +513,19 @@ export function pegRatio(
 ): { peg: number | null; pe: number | null; growthPct: number | null; basis: string } {
   const cur = annual[0];
   const pe = nz(marketCap) && nz(cur?.netIncome) && cur.netIncome > 0 ? marketCap / cur.netIncome : null;
-  const epsSeries = annual.map((r) => r.epsDiluted).filter(nz).reverse();
+  // Count FISCAL YEARS, not rows. Counting rows shortened the window whenever a
+  // filer did not tag diluted EPS for one period, which overstated the CAGR and
+  // understated the PEG.
+  const epsRows = annual.filter((r) => nz(r.epsDiluted));
+  const oldest = epsRows[epsRows.length - 1];
+  const newest = epsRows[0];
   let growth: number | null = null;
   let basis = "needs at least two annual EPS values";
-  if (epsSeries.length >= 2) {
-    const first = epsSeries[0];
-    const last = epsSeries[epsSeries.length - 1];
-    const years = epsSeries.length - 1;
-    if (first > 0 && last > 0) {
-      growth = (Math.pow(last / first, 1 / years) - 1) * 100;
-      basis = `${years}-year EPS CAGR from filed statements`;
+  if (epsRows.length >= 2 && oldest && newest) {
+    const years = Math.max(1, newest.fy - oldest.fy);
+    if (oldest.epsDiluted! > 0 && newest.epsDiluted! > 0) {
+      growth = (Math.pow(newest.epsDiluted! / oldest.epsDiluted!, 1 / years) - 1) * 100;
+      basis = `${years}-year EPS CAGR from filed statements (FY${oldest.fy}–FY${newest.fy})`;
     }
   }
   return {
@@ -547,6 +586,26 @@ export interface CompanyScores {
   /** 0–100 blend of the scores that are available; null if too few inputs. */
   composite: number | null;
   compositeBasis: string;
+  /** Which parts produced the composite, so two scores can be compared like
+   *  with like — a 3-part score is a different readout from a 7-part one. */
+  compositeParts: Array<{ label: string; score: number }>;
+  /** compositeParts.length ÷ 7, the share of the scorecard that was answerable. */
+  coverage: number | null;
+  /** The Altman variant actually used (null-safe for financials). */
+  altmanModel: AltmanModel;
+  /** Points deducted for a Beneish manipulation flag (0 when not flagged). */
+  beneishPenalty: number;
+}
+
+/** Coordinates the composite can draw on. Keep in step with `parts` below. */
+export const COMPOSITE_SLOTS = 7;
+
+/** Deduction when Beneish flags the accounts — a prompt to read them, not a finding. */
+export const BENEISH_PENALTY = 15;
+
+export interface ScoreOptions {
+  /** SEC SIC code of the registrant: selects and gates the Altman variant. */
+  sic?: string | number | null;
 }
 
 const scoreBand = (v: number | null, lo: number, hi: number): number | null => {
@@ -554,14 +613,92 @@ const scoreBand = (v: number | null, lo: number, hi: number): number | null => {
   return Math.max(0, Math.min(100, ((v - lo) / (hi - lo)) * 100));
 };
 
+/**
+ * Monotone band for ratios that can go negative (ROE, return on capital,
+ * accruals, earnings yield).
+ *
+ * The plain `scoreBand` clamps everything below the anchor to 0, so a company
+ * destroying 50 % of its equity and one merely breaking even scored exactly the
+ * same, and so did 30 % and 90 % ROE at the top. Here the healthy band [lo, hi]
+ * maps 25–100 and values below `lo` are squashed asymptotically towards 0
+ * instead of collapsing, so the ordering is preserved in both tails.
+ */
+const signedBand = (v: number | null, lo: number, hi: number): number | null => {
+  if (v === null) return null;
+  if (v >= hi) return 100;
+  const width = hi - lo;
+  if (v >= lo) return 25 + (75 * (v - lo)) / width;
+  const depth = lo - v;
+  return 25 * (1 - depth / (depth + width));
+};
+
+/** Which Altman model is meaningful for a registrant. */
+export type AltmanModel = "original" | "non-manufacturer" | "not-applicable";
+
+/**
+ * Pick the Altman variant from the registrant's SIC code.
+ *
+ * The Z-score was estimated on manufacturers, and a bank or insurer's balance
+ * sheet (deposits and reserves are "liabilities" by design) makes X4 tiny, so
+ * the original model reads healthy financials as distressed. Financials get no
+ * Z at all; SIC division D (2000–3999) is manufacturing and keeps the original;
+ * everything else gets Z″ (6.56·X1 + 3.26·X2 + 6.72·X3 + 1.05·X4).
+ */
+export function altmanModelForSic(sic: string | number | null | undefined): AltmanModel {
+  const digits = String(sic ?? "").replace(/\D/g, "");
+  if (!digits) return "original";
+  const code = Number(digits);
+  if (!Number.isFinite(code) || code <= 0) return "original";
+  if (code >= 6000 && code <= 6999) return "not-applicable";
+  if (code >= 2000 && code <= 3999) return "original";
+  return "non-manufacturer";
+}
+
+/**
+ * Share of `values` at or below `value`, 0–100 — a relative rank, which is the
+ * answer to "is this good for its peer group" that fixed anchors cannot give.
+ * Null for an empty sample.
+ */
+export function percentileRank(values: number[], value: number): number | null {
+  const clean = values.filter((v) => Number.isFinite(v));
+  if (clean.length === 0) return null;
+  const atOrBelow = clean.filter((v) => v <= value).length;
+  return Math.round((atOrBelow / clean.length) * 100);
+}
+
+/** Tiny formatter for the couple of `missing` strings that need numbers. */
+const af = (tpl: string, n: number, s: number): string =>
+  tpl.replace("{n}", String(n)).replace("{s}", String(s));
+
 export function scoreCompany(
   annual: AnnualRow[],
   marketCap: number | null,
   price: number | null,
+  options?: ScoreOptions,
 ): CompanyScores {
   const piotroski = piotroskiFScore(annual);
-  const altman = altmanZ(annual, marketCap, "original");
+  const altmanOriginal = altmanZ(annual, marketCap, "original");
   const altmanNonManufacturer = altmanZ(annual, marketCap, "non-manufacturer");
+  const altmanModel = altmanModelForSic(options?.sic);
+  const sicLabel = String(options?.sic ?? "").replace(/\D/g, "");
+  // A financial's Z is not merely imprecise, it is the wrong model, so the
+  // value is withheld (shown as —) rather than reported and warned about.
+  const altman: AltmanResult =
+    altmanModel === "not-applicable"
+      ? {
+          ...altmanOriginal,
+          value: null,
+          zone: null,
+          model: null,
+          basis: `not scored: SIC ${sicLabel || "(financial)"} is a financial / insurance / real-estate filer, and the Altman models were not estimated on those balance sheets (their liabilities are deposits by design, so X4 reads "distress" on a healthy bank)`,
+          notes: [
+            ...altmanOriginal.notes,
+            "Use the Piotroski, accruals and profitability components instead; no distress score is a better answer than a wrong one.",
+          ],
+        }
+      : altmanModel === "non-manufacturer"
+        ? altmanNonManufacturer
+        : altmanOriginal;
   const beneish = beneishMScore(annual);
   const accruals = sloanAccruals(annual);
   const dupontRes = dupont(annual);
@@ -573,31 +710,35 @@ export function scoreCompany(
   const fcfRes = fcfYield(annual, marketCap);
   const oe = ownerEarnings(annual);
 
-  const parts: number[] = [];
-  const labels: string[] = [];
-  if (piotroski.value !== null) {
-    parts.push((piotroski.value / 9) * 100);
-    labels.push("Piotroski");
-  }
-  const zPart = scoreBand(altman.value, 1.0, 3.5);
-  if (zPart !== null) {
-    parts.push(zPart);
-    labels.push("Altman Z");
-  }
-  if (accruals.value !== null) {
-    parts.push(scoreBand(-accruals.value, -25, 25) ?? 0);
-    labels.push("accruals");
-  }
-  if (dupontRes.three.roePct !== null) {
-    parts.push(scoreBand(dupontRes.three.roePct, 0, 30) ?? 0);
-    labels.push("ROE");
-  }
-  if (magic.returnOnCapitalPct !== null) {
-    parts.push(scoreBand(magic.returnOnCapitalPct, 0, 30) ?? 0);
-    labels.push("return on capital");
-  }
+  // The composite used to blend five quality inputs and ignore the value side
+  // entirely — which is half of Greenblatt's Magic Formula (rank on return on
+  // capital AND earnings yield), and left a Beneish flag sitting unused while a
+  // possible manipulator still scored 85. Both are folded in below.
+  const parts: Array<{ label: string; score: number }> = [];
+  const addPart = (label: string, score: number | null) => {
+    if (score !== null && Number.isFinite(score)) parts.push({ label, score: Math.max(0, Math.min(100, score)) });
+  };
+  if (piotroski.value !== null) addPart("Piotroski", (piotroski.value / 9) * 100);
+  addPart("Altman Z", scoreBand(altman.value, 1.0, 3.5));
+  // Higher accruals = worse, so the band is inverted rather than fed a negated
+  // value through a clamp that flattened every positive reading to 0.
+  addPart("accruals", accruals.value === null ? null : 100 - (signedBand(accruals.value, 0, 25) ?? 0));
+  addPart("ROE", signedBand(dupontRes.three.roePct, 0, 30));
+  addPart("return on capital", signedBand(magic.returnOnCapitalPct, 0, 30));
+  addPart("earnings yield", signedBand(magic.earningsYieldPct, 0, 12));
+  if (grahamCrit.available >= 6) addPart("Graham tests", (grahamCrit.passed / grahamCrit.available) * 100);
+
+  const beneishPenalty = beneish.flagged ? BENEISH_PENALTY : 0;
+  const blended = parts.length >= 3 ? parts.reduce((s, p) => s + p.score, 0) / parts.length : null;
+  const composite = blended === null ? null : Math.max(0, Math.round(blended - beneishPenalty));
+  const coverage = parts.length / COMPOSITE_SLOTS;
+  const labels = parts.map((p) => p.label);
 
   return {
+    compositeParts: parts,
+    coverage,
+    altmanModel,
+    beneishPenalty,
     fiscalYear: annual[0]?.fy ?? null,
     piotroski,
     altman,
@@ -612,8 +753,12 @@ export function scoreCompany(
     evEbitda: evEbitdaRes,
     fcf: fcfRes,
     ownerEarnings: oe,
-    composite: parts.length >= 3 ? Math.round(parts.reduce((s, p) => s + p, 0) / parts.length) : null,
-    compositeBasis: `equal-weight blend of ${labels.join(", ")}${parts.length < 3 ? " — too few scores for a composite" : ""}`,
+    composite,
+    compositeBasis:
+      `equal-weight blend of ${parts.length} of ${COMPOSITE_SLOTS} scores (${labels.join(", ")}) — ${Math.round(coverage * 100)}% coverage` +
+      (beneishPenalty > 0 ? `, −${beneishPenalty} for a Beneish manipulation flag (a prompt to read the accounts, not a finding)` : "") +
+      (parts.length < 3 ? " — too few scores for a composite" : "") +
+      (parts.length < COMPOSITE_SLOTS ? "; compare it only with scores built from the same parts" : ""),
   };
 }
 

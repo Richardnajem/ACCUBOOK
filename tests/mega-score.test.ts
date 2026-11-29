@@ -82,8 +82,8 @@ describe("mega score time series", () => {
 // ─── The kernel pair is backtestable now ────────────────────────
 // They used to be excluded from every series while the live page scored them,
 // so the reading on screen described a composite no backtest had measured.
-// They are scored from ta.kernelTrend's trailing window, which makes them both
-// reproducible and optional (weight 0 in the default map).
+// They are scored from ta.kernelRegression's trailing local-linear fit, which
+// makes them both reproducible and optional (weight 0 in the default map).
 
 describe("computeMegaScoreSeries — the kernel pair", () => {
   it("scores both kernel indicators causally", () => {

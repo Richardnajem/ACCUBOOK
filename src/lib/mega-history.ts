@@ -4,8 +4,8 @@
 // Look-ahead safety: the score for date D is derived exclusively from data up
 // to D (trailing windows) — guaranteed by the shared lib/mega-score module,
 // which evaluates every spec causally, the kernel pair included (lib/ta's
-// kernelTrend uses a trailing window, so the live reading is the last value of
-// this very series).
+// kernelRegression fits a trailing window, so the live reading is the last value
+// of this very series).
 //
 // Performance: the walk is O(bars × specs) with small per-spec windows, and
 // results are cached in SQLite per (symbol, weights-hash) so repeat views are
@@ -23,7 +23,7 @@ import { hashOverrides } from "./mega-overrides";
  * the specs that are scored, or an estimator's construction, changes — a cache
  * key without it would keep serving points computed by the old engine.
  */
-export const HISTORY_ENGINE_VERSION = 2; // 2: kernel legs scored from a trailing window
+export const HISTORY_ENGINE_VERSION = 3; // 3: kernel legs scored from a trailing local-linear fit
 
 export interface HistoryPoint {
   date: string;

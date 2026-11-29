@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { AnnualRow } from "../src/lib/research";
 import {
+  altmanModelForSic,
   altmanZ,
   beneishMScore,
   dupont,
@@ -11,6 +12,7 @@ import {
   magicFormula,
   ownerEarnings,
   pegRatio,
+  percentileRank,
   piotroskiFScore,
   scoreCompany,
   sloanAccruals,
@@ -202,11 +204,24 @@ describe("Beneish M-score", () => {
     expect(b.flagged).toBe(b.value! > -2.22);
   });
 
-  it("refuses to score without SG&A", () => {
+  it("falls back to the 5-variable model when SG&A is untagged", () => {
+    // Before the fallback an untagged SG&A made the screen silently unavailable,
+    // which is most of the value of having it on the scorecard at all.
     const noSga = [{ ...cur, sga: null }, prev, prev2];
     const b = beneishMScore(noSga);
-    expect(b.value).toBeNull();
+    expect(b.value).not.toBeNull();
+    expect(b.variant).toBe("five");
     expect(b.missing).toContain("SGAI");
+    expect(b.basis).toContain("5-variable");
+    // −6.065 + 0.823·DSRI + 0.906·GMI + 0.593·AQI + 0.717·SGI + 0.107·DEPI
+    const v = b.variables;
+    const expected =
+      -6.065 + 0.823 * v.DSRI! + 0.906 * v.GMI! + 0.593 * v.AQI! + 0.717 * v.SGI! + 0.107 * v.DEPI!;
+    expect(b.value!).toBeCloseTo(expected, 10);
+  });
+
+  it("prefers the 8-variable model when every input is present", () => {
+    expect(beneishMScore(annual).variant).toBe("eight");
   });
 });
 
@@ -269,6 +284,15 @@ describe("Magic Formula, PEG and cash-flow yields", () => {
     expect(p.peg!).toBeCloseTo(0.8, 6);
   });
 
+  it("counts fiscal years, not rows, when a year's EPS was not tagged", () => {
+    // Same two endpoints as above, but FY2023 carries no diluted EPS. Counting
+    // rows would call this a 1-year CAGR (100 %); the fiscal span is still 2.
+    const gapped = [{ ...cur }, { ...prev, epsDiluted: null }, prev2];
+    const p = pegRatio(gapped, 2000);
+    expect(p.growthPct!).toBeCloseTo(25, 6);
+    expect(p.basis).toContain("2-year");
+  });
+
   it("computes EV/EBITDA and FCF yield", () => {
     const e = evToEbitda(annual, 2000);
     expect(e.ev).toBe(2100);
@@ -289,6 +313,53 @@ describe("Magic Formula, PEG and cash-flow yields", () => {
     expect(s.composite!).toBeGreaterThan(0);
     expect(s.composite!).toBeLessThanOrEqual(100);
     expect(s.compositeBasis).toContain("Piotroski");
+  });
+});
+
+describe("composite composition", () => {
+  it("picks the Altman variant from the SIC code", () => {
+    expect(altmanModelForSic("3674")).toBe("original"); // manufacturing
+    expect(altmanModelForSic("6021")).toBe("not-applicable"); // bank
+    expect(altmanModelForSic("7372")).toBe("non-manufacturer"); // software
+    expect(altmanModelForSic(null)).toBe("original");
+  });
+
+  it("withholds the Z-score on a bank rather than reading distress", () => {
+    const s = scoreCompany(annual, 2000, 10, { sic: "6021" });
+    expect(s.altmanModel).toBe("not-applicable");
+    expect(s.altman.value).toBeNull();
+    expect(s.compositeParts.map((p) => p.label)).not.toContain("Altman Z");
+    expect(s.altman.basis).toContain("not scored");
+  });
+
+  it("uses the non-manufacturer model for a software company", () => {
+    const s = scoreCompany(annual, 2000, 10, { sic: "7372" });
+    expect(s.altmanModel).toBe("non-manufacturer");
+    expect(s.altman.components.x5).toBeNull();
+  });
+
+  it("includes the value half and reports its coverage", () => {
+    const s = scoreCompany(annual, 2000, 10);
+    const labels = s.compositeParts.map((p) => p.label);
+    expect(labels).toContain("earnings yield");
+    expect(s.coverage).toBeGreaterThan(0);
+    expect(s.coverage).toBeLessThanOrEqual(1);
+    expect(s.compositeBasis).toContain("coverage");
+  });
+
+  it("keeps a loss-making company below a break-even one", () => {
+    // The old clamped band mapped every negative ROE to the same 0.
+    const loss = scoreCompany([{ ...cur, netIncome: -300, equity: 600 }, prev, prev2], 2000, 10);
+    const flat = scoreCompany([{ ...cur, netIncome: 0 }, prev, prev2], 2000, 10);
+    expect(loss.composite!).toBeLessThan(flat.composite!);
+  });
+});
+
+describe("percentileRank", () => {
+  it("ranks a value within its cohort", () => {
+    expect(percentileRank([10, 20, 30, 40], 30)).toBe(75);
+    expect(percentileRank([10, 20, 30, 40], 5)).toBe(0);
+    expect(percentileRank([], 5)).toBeNull();
   });
 });
 

@@ -64,6 +64,20 @@ export interface MegaResult {
     ticker: string | null;
     dataSource: "cache" | "yahoo" | "none";
     technicalCount: number;
+    /**
+     * Effective number of independent factor families in the composite,
+     * 1 ÷ Σ(share²). The shipped map puts RSI + Bollinger + stochastics +
+     * Williams %R + StochRSI + CCI in one family, so this reads ≈2–3: the
+     * composite is a few bets repeated, not thirty independent readings.
+     */
+    factorBets: number;
+    factorFamilies: Array<{ family: FactorFamily; weightShare: number; score: number }>;
+    /** Calendar days between the last bar and the newest session available. */
+    staleDays: number | null;
+    /** True when the reading is old enough to describe the past only. */
+    stale: boolean;
+    /** What the score is measured to be — shown next to the action. */
+    framing: string;
   };
 }
 
@@ -162,20 +176,20 @@ const O = (
 });
 
 export const OPTIONAL_SPECS: IndicatorSpec[] = [
-  // ─── The kernel pair: available, but NOT in the balanced default ────────
+  // ─── The kernel regression pair: available, but NOT in the balanced default ──
   // They used to carry 3 + 2 of the default weight while the score history and
   // every backtest excluded them, so the number on the Mega Indicator page was a
   // composite nobody had measured (up to ±2 points away from the one the 70/25
   // bands were fitted on). They are now catalogue indicators: weight 0 until you
   // add one, and both the live reading and the series come from the same
-  // trailing-window estimator (ta.kernelTrend), so adding one keeps the page, the
-  // history and a backtest in step.
+  // trailing local-linear fit (ta.kernelRegression), so adding one keeps the
+  // page, the history and a backtest in step.
   O("ta-kernel-slope", "Kernel Regression Slope", "Technical", "%/bar", "higher", [-0.05, 0.05],
-    "Slope of the Nadaraya-Watson kernel trend, in % of price per bar. Positive = BUY regime. Computed from a trailing window (the kernel sits 8 bars back), which is what lets the score history and backtests reproduce this reading exactly.",
-    "ŷ(t) = Σᵢ wᵢ·close[t+i] / Σᵢ wᵢ with wᵢ = exp(−i²/(2·8²)), i ∈ [−16, 0] (trailing);  Slope% = (ŷ(t) − ŷ(t−1))/ŷ(t−1) · 100"),
-  O("ta-kernel-residual", "Kernel Residual", "Technical", "%", "band", [0.5, 3],
-    "Typical deviation of price from the kernel trend line. Low = smooth trend, high = choppy/unsafe. Same trailing window as the slope, so it is backtestable.",
-    "Residual% = stdev(close − ŷ, last 20 bars) / |ŷ(t)| · 100, ŷ from the trailing window above"),
+    "Slope of the local-linear Nadaraya-Watson regression line, in % of price per bar. Unlike a smoothed kernel trend's slope, this is the fitted line's own slope at the current bar — the direction of the local move, not the change in a smoother. Positive = BUY regime. Trailing window, so the score history and backtests reproduce it exactly.",
+    "Weighted least squares of close on bar offset over i ∈ [−16, 0] (trailing), wᵢ = exp(−i²/(2·8²));  b = Σwᵢ(i−ī)(cᵢ−c̄) / Σwᵢ(i−ī)²;  ŷ(t) = c̄ + b·(0−ī);  Slope% = b/ŷ(t) · 100"),
+  O("ta-kernel-residual", "Kernel Regression Residual", "Technical", "%", "band", [0.5, 3],
+    "Typical deviation of price from the kernel regression line (the local-linear fit, not a smoothed trend). Low = price tracked its trend closely, high = choppy/unsafe. Same trailing window as the slope, so it is backtestable.",
+    "Residual% = stdev(close − ŷ, last 20 bars) / |ŷ(t)| · 100, ŷ from the local-linear fit above"),
 
   O("ta-adx-14", "ADX (14)", "Trend", "", "higher", [20, 40],
     "Trend strength, not direction. Under 20 the market is choppy, over 40 it is trending hard. Pair it with +DI/−DI from the same calculation to see which side is winning.",
@@ -260,6 +274,37 @@ export const OPTIONAL_IDS: ReadonlySet<string> = new Set(OPTIONAL_SPECS.map((s) 
 
 /** Every spec the app knows about: the built-ins plus the catalogue. */
 export const ALL_SPECS: IndicatorSpec[] = [...TECHNICAL_SPECS, ...OPTIONAL_SPECS];
+
+/** The factor a reading belongs to. Weights inside one family are the same bet. */
+export type FactorFamily = "Oscillators" | "Trend" | "Momentum" | "Volatility" | "Volume" | "Other";
+
+/**
+ * Group an indicator id into its factor family.
+ *
+ * RSI, Bollinger position, stochastics, Williams %R, StochRSI and CCI are all
+ * functions of the same recent price window, so counting them as six separate
+ * votes overstates how much independent evidence the composite contains. This
+ * mapping is what `meta.factorBets` exposes.
+ */
+export function factorFamily(id: string): FactorFamily {
+  if (/^(ta-rsi|ta-bb-pos|ta-stoch|ta-williams|ta-cci)/.test(id)) return "Oscillators";
+  if (/^(ta-sma|ta-ema|ta-macd|ta-trend|ta-er-)/.test(id)) return "Trend";
+  if (/^(ta-mom|ta-dist-)/.test(id)) return "Momentum";
+  if (/^(ta-atr|ta-vol-3d)/.test(id)) return "Volatility";
+  if (/^ta-vol-/.test(id)) return "Volume";
+  return "Other";
+}
+
+/** A reading older than this many calendar days describes the past, not today. */
+export const STALE_AFTER_DAYS = 5;
+
+/**
+ * What the composite is measured to be. Kept beside the score so the page can
+ * say it without re-deriving the numbers, and so the wording cannot drift away
+ * from the measurements in the band comments above.
+ */
+export const MEGA_DISCLOSURE =
+  "Regime gauge, not a forecast: on this app's own universes the bands close about one trade per ticker every four years, and the score's forward-return AUC is 0.48–0.56 — a coin flip. BUY/HOLD/SELL describes the present technical state.";
 
 /**
  * Build an IndicatorSpec for a user-defined (custom) indicator. Custom
@@ -519,6 +564,14 @@ export type MegaActionKey = "buy" | "hold" | "sell";
 export interface MegaAction {
   key: MegaActionKey;
   label: string;
+  /**
+   * The same reading as a regime, which is what the composite actually
+   * measures. Measured on this app's universes the bands trade ~once per ticker
+   * per four years and the score's forward-return AUC sits at 0.48–0.56, so
+   * "BUY" describes the present technical state, not a forecast. The UI shows
+   * this wording where it would otherwise imply a prediction.
+   */
+  regime: "Risk-on" | "Neutral" | "Risk-off";
   /** Why this action, in plain language — shown under the score. */
   detail: string;
   /** The score band that would change the action. */
@@ -533,12 +586,13 @@ export interface MegaAction {
  */
 export function actionFor(score: number): MegaAction {
   if (!Number.isFinite(score)) {
-    return { key: "hold", label: "HOLD", detail: "No composite score yet — hold until there is enough data.", next: `Buy ≥ ${MEGA_BUY_ABOVE} · Sell < ${MEGA_SELL_BELOW}` };
+    return { key: "hold", label: "HOLD", regime: "Neutral", detail: "No composite score yet — hold until there is enough data.", next: `Buy ≥ ${MEGA_BUY_ABOVE} · Sell < ${MEGA_SELL_BELOW}` };
   }
   if (score >= MEGA_BUY_ABOVE) {
     return {
       key: "buy",
       label: "BUY",
+      regime: "Risk-on",
       detail: `Score ${score.toFixed(1)} is at or above ${MEGA_BUY_ABOVE} — the weighted technical picture is bullish.`,
       next: `Holds until the score falls below ${MEGA_BUY_ABOVE}`,
     };
@@ -547,6 +601,7 @@ export function actionFor(score: number): MegaAction {
     return {
       key: "sell",
       label: "SELL",
+      regime: "Risk-off",
       detail: `Score ${score.toFixed(1)} is below ${MEGA_SELL_BELOW} — the weighted technical picture is bearish.`,
       next: `Holds until the score reaches ${MEGA_SELL_BELOW}`,
     };
@@ -554,6 +609,7 @@ export function actionFor(score: number): MegaAction {
   return {
     key: "hold",
     label: "HOLD",
+    regime: "Neutral",
     detail: `Score ${score.toFixed(1)} is between ${MEGA_SELL_BELOW} and ${MEGA_BUY_ABOVE} — mixed signals, no edge either way.`,
     next: `Buy at ${MEGA_BUY_ABOVE} · Sell below ${MEGA_SELL_BELOW}`,
   };
@@ -592,6 +648,9 @@ export interface MegaInput {
     asOf?: string | null;
     ticker?: string | null;
     dataSource?: "cache" | "yahoo" | "none";
+    /** Days between the last bar and the newest session; supplied by the caller
+     *  that knows the cache state, so the score can declare itself stale. */
+    staleDays?: number | null;
   };
   weights?: WeightMap;
   /** ids of indicators the user toggled off (excluded from the composite) */
@@ -619,8 +678,8 @@ export interface MegaInput {
  * pair** (slope + residual): they are catalogue entries now, because every
  * number below was measured on the composite WITHOUT them — the live page used
  * to add 3 + 2 points of centred-kernel signal the history and the backtest
- * could not reproduce (`lib/ta.ts` `kernelTrend` gives them a causal estimator
- * if you do add them).
+ * could not reproduce (`lib/ta.ts` `kernelRegression` gives them a causal
+ * estimator if you do add them).
  *
  * Calibrated Oct 2026 (`tests/mega-calibration-live.test.ts`, 16 tickers × 15y,
  * 2 bps commission + 2 bps slippage, chronological 60/40 · 70/30 · 80/20 splits):
@@ -785,6 +844,31 @@ export function computeMegaIndicator(input: MegaInput): MegaResult {
 
   contributions.sort((a, b) => b.contribution - a.contribution);
 
+  // ─── Factor concentration ────────────────────────────────────
+  // Thirty indicator weights are not thirty independent votes: the oscillator
+  // family (RSI, Bollinger, stochastics, Williams %R, StochRSI, CCI) all read
+  // the same short price window. 1 ÷ Σ(share²) is the effective number of
+  // families — the honest size of the bet the composite represents.
+  const famMap: Record<string, { ws: number; wsum: number }> = {};
+  for (const ind of indicators) {
+    if (!ind.enabled) continue;
+    const family = factorFamily(ind.id);
+    if (!famMap[family]) famMap[family] = { ws: 0, wsum: 0 };
+    famMap[family].ws += ind.score * ind.weight;
+    famMap[family].wsum += ind.weight;
+  }
+  const factorFamilies = Object.entries(famMap)
+    .map(([family, d]) => ({
+      family: family as FactorFamily,
+      weightShare: totalWeight > 0 ? Math.round((d.wsum / totalWeight) * 1000) / 10 : 0,
+      score: d.wsum > 0 ? Math.round((d.ws / d.wsum) * 10) / 10 : 0,
+    }))
+    .sort((a, b) => b.weightShare - a.weightShare);
+  const concentration = factorFamilies.reduce((s, f) => s + (f.weightShare / 100) ** 2, 0);
+  const factorBets = concentration > 0 ? Math.round((1 / concentration) * 100) / 100 : 0;
+
+  const staleDays = input.meta?.staleDays ?? null;
+
   return {
     score,
     grade: gradeFor(score),
@@ -798,6 +882,11 @@ export function computeMegaIndicator(input: MegaInput): MegaResult {
       ticker: input.meta?.ticker ?? null,
       dataSource: input.meta?.dataSource ?? "none",
       technicalCount: indicators.length,
+      factorBets,
+      factorFamilies,
+      staleDays,
+      stale: staleDays !== null && staleDays > STALE_AFTER_DAYS,
+      framing: MEGA_DISCLOSURE,
     },
   };
 }

@@ -47,6 +47,7 @@ Recharts · `xlsx` / `pdf-parse` · Electron.
 | `intraday-data.ts` | **Intraday history** (Alpaca, minute/hour bars) for day-trading research: key from env, paginated REST, SQLite cache in `intraday_bars`/`intraday_meta`, pure `mapAlpacaBars`/`aggregateBars` helpers |
 | `price-import.ts` | Importing prices |
 | `price-history.ts` | **Price History tab's arithmetic**: window summary (change, window high/low, trailing 52-week pair, average volume, up/down sessions), CSV body, newest-first rows, and chart thinning that keeps the first and last session. Pure; pinned by `tests/price-history.test.ts` |
+| `flow-anomalies.ts` | **Informed flow and probe shapes**: four causal components (robust volume z, market-adjusted drift in standard errors, OBV participation, close location) into a 0-100 attention score, plus gap-and-fade / wick probes. Daily bars only — every probe is labelled `daily-proxy` and `FLOW_DATA_NEEDED` states what tick data real sniping detection needs. Served as `flow` by `GET /api/mega-indicator`; pinned by `tests/flow-anomalies.test.ts` |
 | `bar-resample.ts` | **Trading frequency**: resamples daily bars to weekly/monthly and derives the cadence (`barMinutes`, `periodsPerYear`, `barUnit`) every metric is annualized on |
 | `ta.ts`, `strategies.ts`, `backtest-engine.ts` | Technical analysis + backtesting. `strategies.ts` holds the catalogue: the slow **Mega Score Regime** (`mega_score`, 70/25) and the opt-in **Mega Score Fast** (`mega_score_fast`: velocity entry + ATR trailing stop, defaults measured). `backtest-engine.ts` owns the simulation, the trailing-stop exit, and the metrics (incl. the 0-100 risk factor). |
 | `custom-indicators.ts`, `indicator-suggestions.ts` | Indicator definitions |
@@ -85,6 +86,7 @@ Recharts · `xlsx` / `pdf-parse` · Electron.
 | A dashboard card | `src/components/MarketCircle.tsx` (asset-class/market circle) or the panel in `src/app/dashboard/<section>/page.tsx`; add its id to that board's `ids` so drag/layout picks it up |
 | Error logging | `src/lib/errorLogger.ts`, `src/app/global-error.tsx` |
 | Company research (profile, statements, ratios, valuation, filings) | `src/lib/research.ts`, `src/app/api/research/route.ts`, `src/app/dashboard/research/page.tsx` |
+| The informed-flow / probe reading (components, bands, what counts as a probe) | `src/lib/flow-anomalies.ts` — bands are fixed, not tuned; changing them means re-running the study in `docs/analytics-review.docx` §9 |
 | The research tab's cross-source check (which sources, tolerances, verdicts) | `src/lib/research-verify.ts`, `CrossSourcePanel` in `src/app/dashboard/research/page.tsx` |
 | The strategy catalogue (list, filters, top-5 board) | `src/lib/strategies-db.ts` (**generated** — never hand-edit), `src/lib/strategies-catalog.ts` (ranking + horizon), `src/lib/strategies-researched.ts` (sourced additions), `src/app/strategies/`, `scripts/build-strategies.mjs` |
 

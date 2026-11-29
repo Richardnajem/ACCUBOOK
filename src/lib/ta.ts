@@ -1197,64 +1197,82 @@ export function atrStop(
 }
 
 /**
- * Nadaraya-Watson kernel trend with a TRAILING window only, plus the slope and
- * residual the Mega Indicator scores.
+ * Nadaraya-Watson KERNEL REGRESSION with a TRAILING window: a local-linear
+ * weighted least-squares fit at every bar, not a local-constant smoother.
  *
- * A centred kernel estimate (the usual `Σ wᵢ·close[t+i]`) is a nicer smoother but
- * reads bars after t, so a series built from it cannot be backtested, and the
- * value a live page shows would differ from the value any history or backtest
- * contains. This estimator deliberately uses the same trailing window that the
- * live reading needs — weights `exp(−d²/2bw²)` over `d ∈ [−2·bw, 0]`, i.e. a
- * kernel centred `bw` bars back — so the live value is the last value of the
- * same series. Output is NaN during the `2·bw` warm-up.
+ * A local-constant kernel (`Σ wᵢ·close[t+i] / Σ wᵢ`) only says where the
+ * smoothed line sits, so its "slope" has to be a difference between two
+ * smoothed values, and it cannot separate the trend from the noise around it.
+ * This estimator fits a LINE at each bar instead — weighted least squares of
+ * close on the bar offset, Gaussian weights — and reports that line's own slope
+ * and how tightly price tracks it. The fit is evaluated at the current bar
+ * (x = 0), so the reading is causal.
  *
- *   trend    — the kernel line itself
- *   slope    — (trend[t] − trend[t−1]) / trend[t−1] · 100, % of price per bar
- *   residual — stdev(close − trend, last 20 bars) / |trend[t]| · 100, choppiness
+ * A centred fit (the usual `Σ wᵢ·close[t+i]`) smooths better but reads bars
+ * after t, so a series built from it cannot be backtested, and the value a live
+ * page shows would differ from the value any history or backtest contains. This
+ * estimator deliberately uses the same trailing window the live reading needs —
+ * weights `exp(−d²/2bw²)` over `d ∈ [−2·bw, 0]`, i.e. a kernel centred `bw`
+ * bars back — so the live value is the last value of the same series. Output is
+ * NaN during the `2·bw` warm-up.
+ *
+ *   fit      — the local-linear regression value at t
+ *   slope    — the regression line's own slope, % of the fitted value per bar
+ *   residual — stdev(close − fit, last 20 bars) / |fit[t]| · 100, choppiness
  */
-export function kernelTrend(
+export function kernelRegression(
   closes: number[],
   bw = 8,
-): { trend: number[]; slope: number[]; residual: number[] } {
+): { fit: number[]; slope: number[]; residual: number[] } {
   const n = closes.length;
-  const trend = new Array(n).fill(NaN);
+  const fit = new Array(n).fill(NaN);
   const slope = new Array(n).fill(NaN);
   const residual = new Array(n).fill(NaN);
   const span = bw * 2;
-  // Weights for the trailing window, centred `bw` bars back.
+  // Gaussian weights for the trailing window.
   const w: number[] = [];
   for (let d = -span; d <= 0; d++) w.push(Math.exp(-(d * d) / (2 * bw * bw)));
 
   for (let i = span; i < n; i++) {
-    let ws = 0;
-    let vs = 0;
+    let sw = 0;
+    let sx = 0;
+    let sy = 0;
     let ok = true;
     for (let d = -span; d <= 0; d++) {
       const c = closes[i + d];
       if (!Number.isFinite(c)) { ok = false; break; }
       const wt = w[d + span];
-      ws += wt;
-      vs += wt * c;
+      sw += wt;
+      sx += wt * d;
+      sy += wt * c;
     }
-    if (ok && ws !== 0) trend[i] = vs / ws;
+    if (!ok || sw === 0) continue;
+    const xBar = sx / sw;
+    const yBar = sy / sw;
+    let sxx = 0;
+    let sxy = 0;
+    for (let d = -span; d <= 0; d++) {
+      const wt = w[d + span];
+      const dx = d - xBar;
+      sxx += wt * dx * dx;
+      sxy += wt * dx * (closes[i + d] - yBar);
+    }
+    if (!(sxx > 0)) continue;
+    const b = sxy / sxx;          // local regression slope, per bar
+    const a = yBar - b * xBar;    // fitted value at d = 0, i.e. at bar t
+    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+    fit[i] = a;
+    if (Math.abs(a) > 0) slope[i] = (b / a) * 100;
   }
 
-  for (let i = 1; i < n; i++) {
-    const now = trend[i];
-    const prev = trend[i - 1];
-    if (Number.isFinite(now) && Number.isFinite(prev) && prev !== 0) {
-      slope[i] = ((now - prev) / prev) * 100;
-    }
-  }
-
-  // Residual over the last 20 bars that have a trend value — the same window the
-  // live reading uses, so the two agree bar for bar.
+  // Residual over the last 20 bars that have a fit — the same window the live
+  // reading uses, so the two agree bar for bar.
   for (let i = 19; i < n; i++) {
-    const est = trend[i];
+    const est = fit[i];
     if (!Number.isFinite(est) || est === 0) continue;
     const diffs: number[] = [];
     for (let j = Math.max(0, i - 19); j <= i; j++) {
-      if (Number.isFinite(trend[j]) && Number.isFinite(closes[j])) diffs.push(closes[j] - trend[j]);
+      if (Number.isFinite(fit[j]) && Number.isFinite(closes[j])) diffs.push(closes[j] - fit[j]);
     }
     if (diffs.length < 5) continue;
     const mean = diffs.reduce((s, v) => s + v, 0) / diffs.length;
@@ -1262,5 +1280,5 @@ export function kernelTrend(
     residual[i] = (Math.sqrt(variance) / Math.abs(est)) * 100;
   }
 
-  return { trend, slope, residual };
+  return { fit, slope, residual };
 }

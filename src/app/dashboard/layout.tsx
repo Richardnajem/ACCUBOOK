@@ -252,7 +252,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       {/* Main */}
       <main className="flex-1 min-w-0 min-h-screen">
-        <header className="h-16 flex items-center gap-4 px-6 border-b border-[var(--card-border)] sticky top-0 z-20"
+        <header className="h-16 flex items-center gap-2 px-3 sm:gap-4 sm:px-6 border-b border-[var(--card-border)] sticky top-0 z-20"
           style={{ background: "var(--header-bg)", backdropFilter: "blur(12px)" }}>
           {/* Hamburger (below lg) */}
           <button onClick={() => setNavOpen(true)} aria-label="Open navigation"
@@ -261,12 +261,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
             </svg>
           </button>
-          <div className="flex-1">
-            <h1 className="text-lg font-semibold">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-lg font-semibold truncate">
               {navItems.find((i) => i.href === pathname || (i.href !== "/dashboard" && pathname.startsWith(i.href + "/")))?.label || "Stockfolio"}
             </h1>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1 sm:gap-3">
             {/* Theme Picker */}
             <div className="relative" ref={themeRef}>
               <button onClick={() => setThemeOpen(!themeOpen)}
@@ -301,7 +301,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </div>
 
             {/* Undo/Redo buttons */}
-            <div className="flex items-center gap-1">
+            <div className="hidden sm:flex items-center gap-1">
               <button onClick={undo} disabled={!canUndo}
                 title={canUndo ? `Undo: ${undoLabel}` : "Nothing to undo"}
                 className="p-1.5 text-[var(--muted)] hover:text-[var(--foreground)] disabled:opacity-30 disabled:cursor-not-allowed rounded-lg hover:bg-[var(--card-hover)] transition-colors">
@@ -331,10 +331,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <span className="hidden sm:inline">Import</span>
             </button>
 
-            <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" title="System Active" />
+            <div className="hidden sm:block w-2 h-2 bg-green-500 rounded-full animate-pulse" title="System Active" />
           </div>
         </header>
-        <div className="p-6">{children}</div>
+        <div className="p-3 sm:p-6">{children}</div>
       </main>
 
       {/* Command Palette (Cmd+K) */}

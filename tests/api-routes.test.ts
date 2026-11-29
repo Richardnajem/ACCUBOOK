@@ -272,8 +272,24 @@ describe("GET /api/mega-indicator (the payload the dashboard renders)", () => {
         id: string; name: string; value: number; score: number;
         formula: string; description: string;
       }>;
+      flow: {
+        date: string; score: number | null; label: string; basis: string;
+        probe: unknown;
+      } | null;
     };
     expect(body.technicalError).toBeNull();
+
+    // The informed-flow reading ships with the same payload. A flat-volume
+    // synthetic series has no volume baseline and no gap, so the honest
+    // expectation is a reading that says so rather than a number.
+    expect(body.flow).not.toBeNull();
+    expect(body.flow!.basis.length).toBeGreaterThan(10);
+    expect(body.flow!.probe).toBeNull();
+    expect(body.flow!.basis).toContain("volume baseline flat");
+    if (body.flow!.score !== null) {
+      expect(body.flow!.score).toBeGreaterThanOrEqual(0);
+      expect(body.flow!.score).toBeLessThanOrEqual(100);
+    }
 
     for (const id of ["ta-williams-r", "ta-stochrsi-k", "ta-stochrsi-d"]) {
       const ind = body.indicators.find((i) => i.id === id);

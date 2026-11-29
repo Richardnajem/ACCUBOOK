@@ -33,9 +33,10 @@ leaves your machine.
   trend (50/200 SMA), RSI, MACD, Bollinger position, ATR%, momentum, volume ratio,
   52-week-high/low distance and Kaufman Efficiency Ratio, plus the full SMA/EMA
   10–200 family. The catalogue adds the Connors RSI / Coppock / PMO / DPO / Ease of
-  Movement / ATR-stop readings **and** the Nadaraya-Watson kernel pair (slope +
-  residual) — the kernel legs are computed from a trailing window, so adding one still
-  produces a score the history and the backtests can reproduce.
+  Movement / ATR-stop readings **and** the Nadaraya-Watson **kernel regression** pair
+  (local-linear fitted slope + residual) — the kernel legs are computed from a
+  trailing window, so adding one still produces a score the history and the
+  backtests can reproduce.
   The default composite is **research-weighted, 88.5 points in total** (RSI and
   Bollinger 20 each, MACD 10, the SMA/EMA family 0.5 each …); every indicator has an
   adjustable weight, its formula and its fields are editable in place, and presets

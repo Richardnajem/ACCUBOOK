@@ -18,7 +18,7 @@ import {
   adx, mfi, obv, keltnerPosition, aroon, superTrend, windowMean,
   donchianPosition, rangePosition, adl, chaikinMoneyFlow, chaikinOscillator,
   balanceOfPower, cmo, percentSlope,
-  connorsRsi, coppock, pmo, dpo, emv, atrStop, rollingMin, kernelTrend,
+  connorsRsi, coppock, pmo, dpo, emv, atrStop, rollingMin, kernelRegression,
 } from "./ta";
 import { evaluateCustomSeries, evalFormula, type CustomIndicatorDef } from "./custom-indicators";
 
@@ -37,9 +37,10 @@ export interface MegaScoreInput {
  *
  * The two kernel indicators used to be excluded, because the live page scored a
  * centred Nadaraya-Watson estimate that no backtest could reproduce (it reads
- * later bars), so the page showed a composite nobody had measured. `kernelTrend`
- * gives a trailing-window estimator instead, used by BOTH this engine and the
- * live route, so the live reading is literally the last value of this series.
+ * later bars), so the page showed a composite nobody had measured.
+ * `kernelRegression` gives a trailing-window local-linear fit instead, used by
+ * BOTH this engine and the live route, so the live reading is literally the last
+ * value of this series.
  */
 export const CAUSAL_SPECS: IndicatorSpec[] = ALL_SPECS;
 
@@ -312,9 +313,9 @@ export function computeMegaScoreSeries(
     }
   }
 
-  // ─── Kernel trend (trailing window — see CAUSAL_SPECS) ────────
+  // ─── Kernel regression (trailing window — see CAUSAL_SPECS) ────
   {
-    const kernel = kernelTrend(close, 8);
+    const kernel = kernelRegression(close, 8);
     for (let i = 0; i < n; i++) {
       if (Number.isFinite(kernel.slope[i])) put("ta-kernel-slope")[i] = kernel.slope[i];
       if (Number.isFinite(kernel.residual[i])) put("ta-kernel-residual")[i] = kernel.residual[i];

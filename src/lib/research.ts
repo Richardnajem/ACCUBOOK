@@ -396,7 +396,12 @@ export function clearResearchCache() {
 
 /** Drop one ticker's cached research (used by the page's Refresh button). */
 export function clearCompanyResearch(ticker: string) {
-  companyCache.delete(ticker.trim().toUpperCase());
+  // Every statement window is cached under its own key, so a refresh has to
+  // drop them all or a stale 5-year entry outlives the refresh.
+  const t = ticker.trim().toUpperCase();
+  for (const key of [...companyCache.keys()]) {
+    if (key === t || key.startsWith(`${t}:`)) companyCache.delete(key);
+  }
 }
 
 export interface CompanyMatch {
@@ -1202,6 +1207,14 @@ export interface ResearchInput {
   priceAgreement?: { agreeing: number; spreadPct: number | null } | null;
   /** false skips the cross-source read (used for peer tables: 4 peers × 5 sources would be a lot) */
   verify?: boolean;
+  /**
+   * Fiscal years of annual statements to rebuild. Defaults to MAX_YEARS (5) for
+   * the research view. The fundamental scorecard asks for 10, because Graham's
+   * defensive tests and a decade-long EPS CAGR cannot be answered from five —
+   * with 5 they were permanently "unavailable", which reads like missing data.
+   * Same company-facts payload either way, so this costs no extra request.
+   */
+  maxYears?: number;
 }
 
 export async function fetchCompanyResearch(input: ResearchInput): Promise<CompanyResearch> {
@@ -1212,7 +1225,12 @@ export async function fetchCompanyResearch(input: ResearchInput): Promise<Compan
   // cross-source read: serve it to another unverified caller, but never to the
   // research page, which would then show a company with no check for 15 min.
   const wantsVerification = input.verify !== false;
-  const cached = companyCache.get(ticker);
+  // The cache key carries the statement window: a 5-year entry served to a
+  // 10-year caller would silently truncate the Graham tests back to
+  // "unavailable", which is the bug this parameter exists to fix.
+  const maxYears = Math.min(20, Math.max(1, Math.floor(input.maxYears ?? MAX_YEARS)));
+  const cacheKey = `${ticker}:${maxYears}`;
+  const cached = companyCache.get(cacheKey);
   if (
     cached &&
     Date.now() - cached.at < COMPANY_TTL_MS &&
@@ -1236,7 +1254,7 @@ export async function fetchCompanyResearch(input: ResearchInput): Promise<Compan
   // Statements normally come from the registrant the ticker maps to. If that
   // entity has filed no annual report yet (a successor holdco), fall back to
   // the registrant that does — and say so, with both names.
-  let statements = buildAnnualStatements(facts);
+  let statements = buildAnnualStatements(facts, maxYears);
   let statementFacts = facts;
   let origin: StatementOrigin = {
     cik,
@@ -1387,6 +1405,6 @@ export async function fetchCompanyResearch(input: ResearchInput): Promise<Compan
     },
     fetchedAt: new Date().toISOString(),
   };
-  companyCache.set(ticker, { at: Date.now(), data });
+  companyCache.set(cacheKey, { at: Date.now(), data });
   return data;
 }

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDailyBars } from "@/lib/market-data";
+import { latestFlowReading, type FlowReading } from "@/lib/flow-anomalies";
 import {
   sma, ema, rsi, macd, bollinger, atr, rollingMax, rollingMin, stochastic, cci, stdev, williamsR, stochRsi,
-  adx, mfi, obv, keltnerPosition, aroon, superTrend, windowMean, kernelTrend,
+  adx, mfi, obv, keltnerPosition, aroon, superTrend, windowMean, kernelRegression,
   donchianPosition, rangePosition, adl, chaikinMoneyFlow, chaikinOscillator,
   balanceOfPower, cmo, percentSlope,
   connorsRsi, coppock, pmo, dpo, emv, atrStop,
@@ -28,6 +29,8 @@ interface TechnicalRaw {
   warnings: string[];
   /** The market state the indicator suggester reads (null when there is no data). */
   context: SuggestionContext | null;
+  /** Informed-flow / probe reading for the same bars (null when there are none). */
+  flow: FlowReading | null;
 }
 
 async function technicalRaw(
@@ -37,7 +40,7 @@ async function technicalRaw(
 ): Promise<TechnicalRaw> {
   const empty: TechnicalRaw = {
     values: {}, asOf: null, dataSource: "none", ticker: null, error: null,
-    customSpecs: [], warnings: [], context: null,
+    customSpecs: [], warnings: [], context: null, flow: null,
   };
   if (!ticker) return empty;
   try {
@@ -121,15 +124,16 @@ async function technicalRaw(
     const netMove = Math.abs(px - close[close.length - 10]);
     const er10 = pathLen > 0 ? netMove / pathLen : NaN;
 
-    // 10/11. Nadaraya-Watson kernel regression (Gaussian, bandwidth 8) —
-    // trend, slope (% of price per bar) and residual (choppiness).
+    // 10/11. Nadaraya-Watson KERNEL REGRESSION (local-linear, Gaussian weights,
+    // bandwidth 8) — the fitted line's slope (% of price per bar) and the
+    // residual around that line (choppiness).
     //
-    // The series comes from lib/ta's kernelTrend, which uses a TRAILING window
-    // for every bar. That is the whole point: the live reading then equals the
-    // last value of the series the score history and every backtest compute.
-    // (A centred window smooths better but reads later bars, so a centred value
-    // here could never be reproduced by a backtest.)
-    const kernel = kernelTrend(close, 8);
+    // The series comes from lib/ta's kernelRegression, which uses a TRAILING
+    // window for every bar. That is the whole point: the live reading then
+    // equals the last value of the series the score history and every backtest
+    // compute. (A centred fit smooths better but reads later bars, so a centred
+    // value here could never be reproduced by a backtest.)
+    const kernel = kernelRegression(close, 8);
     const n = close.length;
     const slope = kernel.slope[last];
     if (Number.isFinite(kernel.residual[last])) residualPct = kernel.residual[last];
@@ -326,6 +330,10 @@ async function technicalRaw(
       customSpecs: customRes?.specs ?? [],
       warnings,
       context,
+      // Who was positioned before the move, and what the tape's shape was. Read
+      // from the same bars; the drift is the symbol's own (no market series is
+      // fetched here), which the reading's basis string states.
+      flow: latestFlowReading(bars),
     };
   } catch (e) {
     return { ...empty, ticker, error: e instanceof Error ? e.message : "Failed to load market data." };
@@ -418,12 +426,16 @@ export async function GET(request: NextRequest) {
         asOf: technical.asOf,
         ticker: technical.ticker,
         dataSource: technical.dataSource,
+        // A score computed from a cache that stopped updating is still a true
+        // description of the past, but it must not be read as today's picture.
+        staleDays: daysSince(technical.asOf),
       },
     });
 
     return NextResponse.json({
       ...result,
       suggestions,
+      flow: technical.flow,
       technicalError: technical.error,
       warnings: customParseError ? [customParseError, ...technical.warnings] : technical.warnings,
       customCount: technical.customSpecs.length,
@@ -434,4 +446,18 @@ export async function GET(request: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+/**
+ * Whole calendar days since the last cached bar. Deliberately not a trading-day
+ * count: a holiday would need a market calendar to model, and a number that is
+ * approximately right is worse than a number that is exactly what it says.
+ */
+function daysSince(date: string | null): number | null {
+  if (!date) return null;
+  const then = Date.parse(`${date}T00:00:00Z`);
+  if (!Number.isFinite(then)) return null;
+  const now = Date.now();
+  const days = Math.floor((now - then) / 86_400_000);
+  return days >= 0 ? days : null;
 }

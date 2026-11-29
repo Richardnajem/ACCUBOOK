@@ -22,7 +22,7 @@ import {
 import {
   ALL_SPECS, OPTIONAL_SPECS, actionFor, blendScoreHistory, blendScoreSeries, computeMegaIndicator,
   defaultWeightFor, defaultWeights, effectiveWeight, evenWeights, forwardReturnDistribution,
-  percentShares, scorePercentile, MEGA_BASELINE, explainBaseline, isMegaBaseline,
+  percentShares, scorePercentile, MEGA_BASELINE, MEGA_DISCLOSURE, explainBaseline, isMegaBaseline,
 } from "../src/lib/mega-indicator";
 import { suggestIndicators, median, MAX_SUGGESTIONS, type SuggestionContext } from "../src/lib/indicator-suggestions";
 import { isEvenWeights } from "../src/lib/mega-prefs";
@@ -441,6 +441,41 @@ describe("catalogue indicators match their published definitions", () => {
     });
     expect(added.indicators.find((i) => i.id === "ta-adx-14")!.enabled).toBe(true);
     expect(added.score).not.toBeCloseTo(withDefaults.score, 6);
+  });
+
+  it("reports how few independent factors the composite really contains", () => {
+    const technical: Record<string, number> = {};
+    for (const spec of ALL_SPECS) technical[spec.id] = (spec.thresholds[0] + spec.thresholds[1]) / 2;
+    const res = computeMegaIndicator({ technical, weights: defaultWeights(ALL_SPECS) });
+
+    // 1 ÷ Σ(share²): strictly fewer effective bets than enabled indicators, and
+    // the oscillator family (RSI, Bollinger, stochastics, Williams %R, CCI) is
+    // the largest single block by weight.
+    const enabled = res.indicators.filter((i) => i.enabled).length;
+    expect(res.meta.factorBets).toBeGreaterThan(1);
+    expect(res.meta.factorBets).toBeLessThan(enabled);
+    expect(res.meta.factorFamilies[0].family).toBe("Oscillators");
+    expect(res.meta.factorFamilies[0].weightShare).toBeGreaterThan(50);
+    expect(res.meta.factorFamilies.reduce((s, f) => s + f.weightShare, 0)).toBeCloseTo(100, 0);
+  });
+
+  it("declares a reading stale when the cache stopped updating", () => {
+    const fresh = computeMegaIndicator({ technical: { "ta-rsi-14": 50 }, meta: { staleDays: 1 } });
+    const old = computeMegaIndicator({ technical: { "ta-rsi-14": 50 }, meta: { staleDays: 40 } });
+    const unknown = computeMegaIndicator({ technical: { "ta-rsi-14": 50 } });
+    expect(fresh.meta.stale).toBe(false);
+    expect(old.meta.stale).toBe(true);
+    expect(old.meta.staleDays).toBe(40);
+    expect(unknown.meta.stale).toBe(false);
+    expect(unknown.meta.staleDays).toBeNull();
+  });
+
+  it("labels the action as a regime, not a forecast", () => {
+    expect(actionFor(90).regime).toBe("Risk-on");
+    expect(actionFor(50).regime).toBe("Neutral");
+    expect(actionFor(5).regime).toBe("Risk-off");
+    expect(actionFor(NaN).regime).toBe("Neutral");
+    expect(MEGA_DISCLOSURE).toContain("not a forecast");
   });
 
   it("the causal series carries every catalogue indicator", () => {

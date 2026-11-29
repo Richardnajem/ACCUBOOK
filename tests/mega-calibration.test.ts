@@ -250,7 +250,7 @@ describe("prepareFrame", () => {
     const frame = prepareFrame("TEST", bars);
     expect(frame.ids.length).toBeGreaterThan(20);
     // The kernel legs ARE trainable now: the engine computes them with a trailing
-    // window (ta.kernelTrend), so a backtest can reproduce the live reading. What
+    // window (ta.kernelRegression), so a backtest can reproduce the live reading. What
     // matters is that they are causal — pinned by the truncation check below.
     expect(frame.ids).toContain("ta-kernel-slope");
     const cut = 300;
