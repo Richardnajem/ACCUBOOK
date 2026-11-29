@@ -74,3 +74,6 @@ release/
 # local harnesses and their output
 tmp/
 .cloud-attachments/
+
+# Review documents, not source
+/docs/*.docx
