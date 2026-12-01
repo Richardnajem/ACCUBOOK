@@ -639,6 +639,16 @@ include later restatements.
 - Keep market data honest: if a quote source fails, surface it rather than
   substituting a stale/estimated price silently.
 
+## Updates snapshot the database first
+
+`downloadUpdate()` and `installUpdate()` in `electron/main.js` call
+`backupBeforeUpdate()`, which POSTs `{action: "create", label: "before …"}` to
+the running server's `GET/POST /api/backup`. That route uses `createBackup()`
+from `src/lib/backup.ts`, so the pre-update restore point is checkpointed like
+every other backup (a plain copy of a live WAL database is not safe) and rotates
+with the normal 30. If the snapshot fails, it is logged to the console and the
+update still proceeds.
+
 ## Release rule (mandatory)
 
 `npm run release:patch` is the only sanctioned route. It bumps `package.json` and

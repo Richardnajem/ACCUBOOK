@@ -76,15 +76,40 @@ function checkForUpdates() {
   updater.checkForUpdates().catch(() => {});
 }
 
-function downloadUpdate() {
+/**
+ * One restore point before the install changes under the user.
+ *
+ * The app's own backup code checkpoints the SQLite WAL and copies the database,
+ * so this asks the running Next server for a labelled backup rather than
+ * copying the live files (a plain copy of a WAL database can be inconsistent).
+ * A failure is logged and the update continues.
+ */
+async function backupBeforeUpdate(label) {
+  try {
+    const response = await fetch(`http://${HOST}:${PORT}/api/backup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "create", label }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body?.backup) throw new Error(body?.error || `HTTP ${response.status}`);
+    console.log(`[backup] ${label}: ${body.backup.name} (${Math.round(body.backup.sizeBytes / 1024)} KB)`);
+  } catch (error) {
+    console.log(`[backup] ${label}: skipped — ${(error && error.message) || error} (the update continues)`);
+  }
+}
+
+async function downloadUpdate() {
   const updater = getAutoUpdater();
   if (!updater || app.isPackaged !== true) return;
+  await backupBeforeUpdate("before downloading an update");
   updater.downloadUpdate().catch(() => {});
 }
 
-function installUpdate() {
+async function installUpdate() {
   const updater = getAutoUpdater();
   if (!updater || app.isPackaged !== true) return;
+  await backupBeforeUpdate("before installing an update");
   quitting = true;
   updater.quitAndInstall(false, true);
 }
