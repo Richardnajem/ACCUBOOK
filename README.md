@@ -99,6 +99,100 @@ leaves your machine.
   ```
 
 ### Backtesting
+- **Portfolio rotation — the score as a buy/sell rule that sells** (`src/lib/rotation.ts`,
+  panel at the top of the Backtesting page, `action: "rotation"` on `/api/backtest`).
+  Measured on live daily bars, 2 bps per side, monthly rebalance, top 5:
+
+  **Point-in-time S&P 500 (2019-12-04 → 2026-11-30)** — the universe is the
+  membership list for each date, not today's survivors. 571 of the 672 members in
+  the window had usable bars (101 were delisted or changed ticker and could not be
+  loaded; that missing slice still flatters both columns):
+
+  | Rule | Total | CAGR | Sharpe | max DD |
+  |---|---|---|---|---|
+  | equal-weight buy & hold, point-in-time members | +134 % | 12.97 % | — | −40.0 % |
+  | rotation, no risk control | +122 % | 12.13 % | 0.53 | −36.2 % |
+  | rotation, half invested below the 200-day + 15 % stop | +81 % | 8.91 % | 0.48 | **−30.1 %** |
+
+  **23 years, four bear markets (2004-12-01 → 2026-11-30)** — 647 of the 993
+  members in the window had usable bars:
+
+  | Rule | Total | CAGR | Sharpe | max DD |
+  |---|---|---|---|---|
+  | equal-weight buy & hold, point-in-time members | +1 185 % | 12.33 % | — | −55.7 % |
+  | top 5, momentum + score | +846 % | 10.77 % | 0.51 | −54.0 % |
+  | top 10, momentum + score | +717 % | 10.04 % | 0.52 | −55.5 % |
+  | top 20, momentum + score | +676 % | 9.78 % | 0.54 | −53.3 % |
+  | top 10, pure momentum | +1 012 % | 11.59 % | 0.51 | −59.6 % |
+  | top 10, half invested below the 200-day | +616 % | 9.38 % | 0.55 | **−33.0 %** |
+
+  Wider is not better here: top 5, 10 and 20 all land 1.5–2.6 pt of CAGR under the
+  index, and pure momentum is the best variant but draws down more. The only
+  variant that improves the worst loss is the exposure control, and it pays for it
+  in return.
+
+  **The honest reading: on the full index the ranking does not beat equal-weight
+  buy & hold.** The earlier +603 % vs +483 % was measured on today's 25 names held
+  through their whole history — survivor bias, with the same names that survived
+  also being the ones that had run up. On the membership-correct universe the rule
+  keeps up with buy & hold on return and loses less on the worst drawdown, but adds
+  no return.
+
+  **Sector and industry ETFs (26 funds)** — the universe where cross-sectional
+  momentum is supposed to work. Re-measured 2026-12-01 on three start dates
+  (2 bps per side, monthly rebalance); the window matters, so all three are shown:
+
+  | Rule | 2006-12 → 2026-11 | 2005-11 → 2026-11 | 2007-12 → 2026-11 | max DD |
+  |---|---|---|---|---|
+  | equal-weight buy & hold, 26 funds | +621 % (10.41 %) | +709 % (10.48 %) | +590 % (10.72 %) | −48 to −49 % |
+  | top 3, momentum + score | +670 % (10.77 %) | +669 % (10.22 %) | +512 % (10.02 %) | −54.7 % |
+  | top 5, momentum + score | +674 % (10.80 %) | +723 % (10.58 %) | +539 % (10.28 %) | −49.0 % |
+  | top 3, pure momentum | +346 % (7.78 %) | +392 % (7.90 %) | +292 % (7.47 %) | −53.6 % |
+  | top 3, half invested below the 200-day | +723 % (11.14 %) | +675 % (10.26 %) | +532 % (10.21 %) | **−36.1 %** |
+  | top 5, half invested below the 200-day | +644 % (10.58 %) | +643 % (10.04 %) | +521 % (10.11 %) | **−30.7 %** |
+
+  Two things survive every window and one does not. **Survives:** the score's rank
+  beats pure momentum by 2.3–3.3 pt of CAGR, and the exposure control cuts the
+  worst loss from ~−49 % to −31…−36 %. **Does not survive:** the rule's return
+  *edge over equal-weight buy & hold*. It is +0.4 pt of CAGR from a 2006-12 start
+  and −0.3 to −0.7 pt from a 2005-11 or 2007-12 start — the sign flips with the
+  start date, so it is not a demonstrated return edge, only a demonstrated risk
+  reduction. Do not quote a single-window sector figure as the rule beating
+  buy & hold.
+
+  Mid-caps were not tested: there is no free point-in-time S&P 400 membership list
+  to keep the test honest.
+
+  Note on coverage: 346 of the 993 members could not be loaded (delisted names and
+  tickers that changed), which still flatters both columns and can only be fixed
+  with a paid point-in-time price source.
+
+  On a large-cap list (20 names, 2017-11 → 2026-11) the rule returned +168 %
+  (CAGR 11.6 %) against +402 % (19.7 %) for equal-weight buy & hold, with a
+  slightly smaller drawdown (−29.7 % vs −30.4 %).
+
+  **Risk controls** (panel inputs, both off by default):
+  - *Invested below 200-day avg* — while the equal-weight benchmark is under its
+    200-day average the book is scaled to 100 / 50 / 25 / 0 %.
+  - *Drawdown stop %* — if the rule's own equity falls that far under its peak it
+    goes to cash and re-enters once the benchmark is back above its 200-day
+    average. It is not free: a 10 % stop whipsawed 22 times on the point-in-time
+    index and made the worst loss worse (−46.5 %). Used at 15 % together with half
+    exposure it is what gets the −30.1 % above.
+
+  **Live signal on the portfolio page** (`app/dashboard/holdings/RotationSignal.tsx`,
+  `action: "rotationSignal"` on `/api/backtest`): the same rule, evaluated on the
+  last close, for the names you actually hold — HOLD if in the top N and above its
+  200-day average, SELL if ranked out or below the average, BUY for a qualifying
+  name you do not own. It reports; it does not forecast.
+
+  Why this and not score timing: the Mega Score's **information coefficient against
+  the next 21 sessions is −0.011** — no forward information at all on a single
+  name, which is why every long/flat version of it lost to buy & hold. Plain
+  12-month momentum measured +0.033 and its ranking is what carries the edge; the
+  score's rank adds the last ~0.4 pt of CAGR when blended in. The rule only ever
+  makes two decisions — **hold this name** or **sell it and hold the next one** —
+  and every rebalance shows what it bought and sold.
 - **Famous strategies** — SMA/EMA crossovers, RSI mean reversion, MACD, Bollinger,
   breakout (Turtle), time-series momentum, buy & hold, the **Mega Score Regime**
   strategy that trades the app's own composite indicator, and **Mega Score Fast**

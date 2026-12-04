@@ -10,6 +10,7 @@ import SymbolDetail, { SymbolMeta } from "@/components/SymbolDetail";
 import { downloadCSV } from "@/lib/export";
 import type { EnrichedPortfolio } from "@/lib/portfolio";
 import { PanelBoard, ChartPanel } from "@/components/PanelBoard";
+import RotationSignal from "./RotationSignal";
 
 const fmt = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
 const pct = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
@@ -232,6 +233,8 @@ export default function HoldingsPage() {
           </button>
         </div>
       </div>
+
+      <RotationSignal symbols={positions.filter((p) => p.shares > 0).map((p) => p.symbol)} />
 
       {errorEntries.length > 0 && (
         <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs">

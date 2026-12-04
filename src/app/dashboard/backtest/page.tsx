@@ -1,5 +1,6 @@
 "use client";
 
+import Rotation from "./Rotation";
 import StockBacktest from "./StockBacktest";
 
 // Backtesting — real market data, famous strategies, parameter optimization.
@@ -13,6 +14,7 @@ export default function BacktestPage() {
           Test famous strategies on real historical market data before risking a cent
         </p>
       </div>
+      <Rotation />
       <StockBacktest />
     </div>
   );

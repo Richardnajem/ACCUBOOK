@@ -5,6 +5,8 @@ import { buildBacktestWorkbook, backtestFileName } from '@/lib/backtest-export';
 import { STRATEGIES, defaultParams } from '@/lib/strategies';
 import { BAR_INTERVALS, type BarInterval } from '@/lib/bar-resample';
 import { getDailyBars, listCachedSymbols } from '@/lib/market-data';
+import { sma } from '@/lib/ta';
+import { runRotation, rotationSnapshot, type RotationSeriesInput } from '@/lib/rotation';
 import { computeMegaScoreSeries, snapshotMegaScore } from '@/lib/mega-score';
 import type { IndicatorOverrideMap, WeightMap } from '@/lib/mega-indicator';
 import { sanitizeOverrides } from '@/lib/mega-overrides';
@@ -71,6 +73,54 @@ function parseRunConfig(data: Record<string, unknown>): BacktestConfig {
     megaOverrides: parseMegaOverrides(data.megaOverrides),
   };
 }
+
+/**
+ * Bars + Mega Score for a rotation universe, cached-first like every other
+ * backtest. Both the backtest and the live-signal action read it, so the numbers
+ * on the portfolio page are the numbers the backtest measured.
+ */
+async function loadRotationSeries(
+  symbols: string[],
+  years: number,
+  weights?: WeightMap,
+  overrides?: IndicatorOverrideMap
+): Promise<{ series: RotationSeriesInput[]; skipped: string[] }> {
+  const series: RotationSeriesInput[] = [];
+  const skipped: string[] = [];
+  for (const symbol of symbols) {
+    try {
+      const { bars } = await getDailyBars(symbol, years);
+      if (bars.length < 300) throw new Error(`only ${bars.length} bars`);
+      const raw = computeMegaScoreSeries(
+        {
+          high: bars.map((b) => b.high),
+          low: bars.map((b) => b.low),
+          close: bars.map((b) => b.close),
+          volume: bars.map((b) => b.volume),
+          open: bars.map((b) => b.open),
+        },
+        weights,
+        undefined,
+        overrides
+      ).score;
+      // The same 5-day smoothing the shipped score strategy reads.
+      const smoothed = sma(raw, 5);
+      series.push({
+        symbol,
+        dates: bars.map((b) => b.date.slice(0, 10)),
+        close: bars.map((b) => b.close),
+        score: smoothed.map((v) => (Number.isFinite(v) ? v : null)),
+      });
+    } catch (e) {
+      skipped.push(`${symbol}: ${e instanceof Error ? e.message : 'failed'}`);
+    }
+  }
+  return { series, skipped };
+}
+
+const trimSymbols = (value: unknown, limit: number) => Array.isArray(value)
+  ? Array.from(new Set((value as unknown[]).map((s) => String(s).trim().toUpperCase()).filter(Boolean))).slice(0, limit)
+  : [];
 
 // ─── GET ────────────────────────────────────────────────────────
 export async function GET(request: NextRequest) {
@@ -157,6 +207,72 @@ export async function POST(request: NextRequest) {
             'Cache-Control': 'no-store',
           },
         });
+      }
+
+      // Portfolio rotation: the Mega Score used as a BUY/SELL rule the way it
+      // has to be used — ranking names, holding the top N, selling the rest.
+      // Single-name timing with this score is a losing rule (measured IC ≈ 0);
+      // ranking it against a universe is the form that beat buy & hold.
+      case 'rotation': {
+        const requested = trimSymbols(data.symbols, 60);
+        const universe = requested.length > 0
+          ? requested
+          : listCachedSymbols().sort((a, b) => b.bars - a.bars).slice(0, 25).map((c) => c.symbol);
+        if (universe.length < 2) {
+          return NextResponse.json({ error: 'Pick at least two tickers for a rotation.' }, { status: 400 });
+        }
+        const years = Math.min(20, Math.max(1, Number(data.years) || 10));
+        const { series, skipped } = await loadRotationSeries(
+          universe,
+          years,
+          parseMegaWeights(data.megaWeights),
+          parseMegaOverrides(data.megaOverrides)
+        );
+        if (series.length < 2) {
+          return NextResponse.json({ error: 'Not enough symbols had usable history for a rotation.' }, { status: 400 });
+        }
+        const result = runRotation(series, {
+          topN: Math.max(1, Math.min(20, Number(data.topN) || 5)),
+          lookback: Math.max(20, Math.min(500, Number(data.lookback) || 252)),
+          momentumWeight: Math.max(0, Math.min(1, Number(data.momentumWeight ?? 0.5))),
+          costBps: Math.max(0, Math.min(100, Number(data.costBps ?? 2))),
+          trendFilter: data.trendFilter !== false,
+          drawdownStopPct: Math.max(0, Math.min(60, Number(data.drawdownStopPct) || 0)),
+          regimeExposure: Math.max(0, Math.min(1, Number(data.regimeExposure ?? 1))),
+        });
+        return NextResponse.json({ ...result, skipped });
+      }
+
+      // The same rule, evaluated on today's last close for the names the user
+      // holds (plus a comparison universe). No forecast: every number comes
+      // from the bars and the score the backtest uses.
+      case 'rotationSignal': {
+        const held = trimSymbols(data.symbols, 40);
+        if (held.length === 0) {
+          return NextResponse.json({ error: 'Pass the symbols you hold.' }, { status: 400 });
+        }
+        const extra = trimSymbols(data.universe, 40);
+        const universe = Array.from(new Set([
+          ...held,
+          ...(extra.length > 0 ? extra : listCachedSymbols().sort((a, b) => b.bars - a.bars).slice(0, 25).map((c) => c.symbol)),
+        ]));
+        const years = Math.min(20, Math.max(1, Number(data.years) || 10));
+        const { series, skipped } = await loadRotationSeries(
+          universe,
+          years,
+          parseMegaWeights(data.megaWeights),
+          parseMegaOverrides(data.megaOverrides)
+        );
+        if (series.length === 0) {
+          return NextResponse.json({ error: 'No price history for those symbols.' }, { status: 400 });
+        }
+        const snapshot = rotationSnapshot(series, {
+          topN: Math.max(1, Math.min(20, Number(data.topN) || 5)),
+          lookback: Math.max(20, Math.min(500, Number(data.lookback) || 252)),
+          momentumWeight: Math.max(0, Math.min(1, Number(data.momentumWeight ?? 0.5))),
+          trendFilter: data.trendFilter !== false,
+        });
+        return NextResponse.json({ ...snapshot, held, skipped });
       }
 
       case 'compareStrategies': {
