@@ -33,6 +33,7 @@ import {
   VARS,
   loadCustom,
   newCustomId,
+  normalizePastedFormula,
   parseFormula,
   saveCustom,
   specForCustom,
@@ -74,7 +75,7 @@ interface MegaResponse {
   meta: {
     asOf: string | null;
     ticker: string | null;
-    dataSource: "cache" | "yahoo" | "none";
+    dataSource: "cache" | "yahoo" | "nasdaq" | "stooq" | "none";
     technicalCount: number;
   };
   technicalError: string | null;
@@ -84,6 +85,17 @@ interface MegaResponse {
   customCount?: number;
   /** Ranked suggestions from lib/indicator-suggestions. */
   suggestions?: Suggestion[];
+  /** True when the bars were fetched from a provider for this request. */
+  fresh?: boolean;
+  /** A second provider's close for the same session, when one answered. */
+  crossCheck?: { source: string; date: string; close: number; diffPct: number } | null;
+  /** The confirmed swing the Fibonacci readings use, with its level prices. */
+  fib?: {
+    swingHigh: number;
+    swingLow: number;
+    up: boolean;
+    levels: Array<{ kind: "retracement" | "extension"; ratio: number; price: number }>;
+  } | null;
   error?: string;
 }
 
@@ -429,6 +441,8 @@ export default function MegaIndicatorPage() {
   const [custom, setCustom] = useState<CustomIndicatorDef[]>(() => loadCustom());
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<CustomIndicatorDef | null>(null);
+  // What a pasted formula was rewritten to (and what it could not express).
+  const [pasteNotes, setPasteNotes] = useState<string[]>([]);
   const [draftErr, setDraftErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ key: string; value: number; score: number } | null>(null);
   const [previewErr, setPreviewErr] = useState<{ key: string; message: string } | null>(null);
@@ -571,6 +585,7 @@ export default function MegaIndicatorPage() {
   // ─── User-defined indicator editor ────────────────────────────
   const openIndicatorEditor = (def: CustomIndicatorDef) => {
     setDraft({ ...def });
+    setPasteNotes([]);
     setDraftErr(null);
     setPreview(null);
     setPreviewErr(null);
@@ -1422,6 +1437,10 @@ export default function MegaIndicatorPage() {
                   {view?.meta.ticker && (
                     <span className="px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium">
                       📉 {view.meta.ticker} · data to {view.meta.asOf} ({view.meta.dataSource})
+                      {view.fresh ? " · fetched live" : ""}
+                      {view.crossCheck
+                        ? ` · ${view.crossCheck.source} agrees (${view.crossCheck.diffPct >= 0 ? "+" : ""}${view.crossCheck.diffPct.toFixed(2)}%)`
+                        : ""}
                     </span>
                   )}
                 </div>
@@ -1890,10 +1909,29 @@ export default function MegaIndicatorPage() {
                 maxLength={MAX_FORMULA_LEN}
                 spellCheck={false}
                 onChange={(e) => setDraft({ ...draft, formula: e.target.value })}
-                placeholder="(close - sma(close, 20)) / sma(close, 20) * 100"
+                // Pasting from an indicator site: convert its syntax first, and
+                // say what was changed instead of failing with a parse error.
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData("text");
+                  if (!pasted.trim()) return;
+                  e.preventDefault();
+                  const res = normalizePastedFormula(pasted);
+                  setPasteNotes([...res.notes, ...res.warnings]);
+                  setDraft({ ...draft, formula: res.text.slice(0, MAX_FORMULA_LEN) });
+                }}
+                placeholder="(close - sma(close, 20)) / sma(close, 20) * 100 — or paste one from an indicator site"
                 className="w-full mt-1 px-3 py-2 bg-[var(--input-bg)] border border-[var(--input-border)] rounded-lg text-sm font-mono focus:ring-2 focus:ring-indigo-500 focus:outline-none"
               />
             </label>
+
+            {pasteNotes.length > 0 && (
+              <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/5 px-3 py-2 -mt-1">
+                <p className="text-[11px] font-medium text-indigo-400">What the paste was turned into</p>
+                <ul className="mt-0.5 list-disc pl-4 text-[10.5px] leading-relaxed text-[var(--muted)]">
+                  {pasteNotes.map((n) => <li key={n}>{n}</li>)}
+                </ul>
+              </div>
+            )}
 
             <div className="flex items-start justify-between gap-3 text-xs min-h-[1.25rem]">
               {livePreview ? (
@@ -2094,6 +2132,15 @@ export default function MegaIndicatorPage() {
                 <p className="font-mono text-[10.5px] leading-relaxed break-words">
                   {baseSpec?.formula || ind.formula || "—"}
                 </p>
+                <button
+                  onClick={() => {
+                    const text = baseSpec?.formula || ind.formula || "";
+                    if (text && typeof navigator !== "undefined") void navigator.clipboard?.writeText(text);
+                  }}
+                  className="mt-1 text-[10px] text-[var(--muted)] hover:text-[var(--foreground)] underline decoration-dotted"
+                >
+                  Copy this calculation
+                </button>
                 {ov.formula && (
                   <p className="mt-1.5 text-[10px] text-indigo-500 dark:text-indigo-300">
                     Replaced by your formula: <span className="font-mono break-words">{ov.formula}</span>
@@ -2104,6 +2151,33 @@ export default function MegaIndicatorPage() {
                   {" · "}score {scoreWithOverride(ind.value, base, ov).toFixed(1)} / 100
                 </p>
               </div>
+
+              {/* The actual level prices on the swing the Fib readings measure. */}
+              {data.fib && (ind.id === "ta-fib-zone" || ind.id === "ta-fib-ext-pos") && (
+                <div className="rounded-lg border border-[var(--card-border)] bg-[var(--card-hover)] p-2">
+                  <p className="text-[9.5px] uppercase tracking-wider text-[var(--muted)] mb-1">
+                    Levels on the last confirmed {data.fib.up ? "up" : "down"} swing
+                  </p>
+                  <p className="text-[10px] text-[var(--muted)] tabular-nums">
+                    {data.fib.swingLow.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    {" – "}
+                    {data.fib.swingHigh.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                  </p>
+                  <div className="grid grid-cols-2 gap-x-4 mt-1">
+                    {data.fib.levels.map((lv) => (
+                      <div
+                        key={`${lv.kind}-${lv.ratio}`}
+                        className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums"
+                      >
+                        <span className="text-[var(--muted)]">
+                          {lv.kind === "extension" ? "Ext" : "Ret"} {(lv.ratio * 100).toFixed(1)}%
+                        </span>
+                        <span>{lv.price.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <p className="text-[10px] text-[var(--muted)]">
                 Scoring rule: <b className={changed ? "text-indigo-300" : "text-[var(--foreground)]"}>{formulaLabel(eff)}</b>
@@ -2178,6 +2252,16 @@ export default function MegaIndicatorPage() {
                       placeholder={baseSpec?.formula ? "e.g. rsi(close, 9)" : "e.g. (close - sma(close, 20)) / sma(close, 20) * 100"}
                       onChange={(e) => setFieldDraft({ ...draft, formula: e.target.value })}
                       onBlur={(e) => commitOverrideField("formula", e.target.value)}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData.getData("text");
+                        if (!pasted.trim()) return;
+                        e.preventDefault();
+                        const res = normalizePastedFormula(pasted);
+                        setPasteNotes([...res.notes, ...res.warnings]);
+                        const next = res.text.slice(0, MAX_FORMULA_LEN);
+                        setFieldDraft({ ...draft, formula: next });
+                        commitOverrideField("formula", next);
+                      }}
                       className="w-full mt-0.5 px-2 py-1 bg-[var(--input-bg)] border border-[var(--input-border)] rounded font-mono text-[10.5px] focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                     />
                     {formulaErr ? (

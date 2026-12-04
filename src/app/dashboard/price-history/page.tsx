@@ -33,7 +33,7 @@ interface PriceBar {
 interface PriceResponse {
   symbol: string;
   meta: { symbol: string; name: string; currency: string; exchange: string } | null;
-  source: "cache" | "yahoo";
+  source: "cache" | "yahoo" | "nasdaq" | "stooq";
   yearsRequested: number;
   bars: PriceBar[];
   error?: string;

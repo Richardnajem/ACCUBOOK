@@ -62,7 +62,7 @@ export interface MegaResult {
   meta: {
     asOf: string | null;       // last price date
     ticker: string | null;
-    dataSource: "cache" | "yahoo" | "none";
+    dataSource: "cache" | "yahoo" | "nasdaq" | "stooq" | "none";
     technicalCount: number;
     /**
      * Effective number of independent factor families in the composite,
@@ -267,6 +267,45 @@ export const OPTIONAL_SPECS: IndicatorSpec[] = [
   O("ta-dist-52w-low", "Distance above 52-Week Low", "Swing", "%", "higher", [10, 100],
     "How far price has risen above its 52-week low. The companion to \"distance from the 52-week high\": a market 50%+ above its low is in a different regime from one sitting on it. The workbook computes the same distance from its own low column.",
     "Distance% = (close − LL(252, close))/LL(252, close) · 100"),
+
+  // ─── Added from "GI 11226.xlsx" ─────────────────────────────
+  // The workbook's RSI, stochastics, MACD, Bollinger, Donchian, CCI, ADX/DI,
+  // BOP, CMF, Chaikin, Aroon, Keltner, Williams, Connors, Coppock, PMO, DPO,
+  // EMV, Fib-range and its whole SMA/EMA family were already in the catalogue
+  // above. These are the families it has that the app did not: the plain
+  // least-squares regression, Kaufman's adaptive average, the RSI change /
+  // momentum pair (and the CMB composite built from them), and the ZigZag
+  // swing block.
+  O("ta-linreg-fit", "Linear Regression (20)", "Regression", "%", "higher", [-5, 5],
+    "Where the close sits relative to a 20-bar least-squares straight line, in % of the line. Above it the last month has been rising on average, below it falling — the plain regression the workbook's kernel columns approximate.",
+    "OLS of close on the bar offset over the last 20 bars:  b = Σ(x−x̄)(c−ȳ)/Σ(x−x̄)²,  line = ȳ + b·x̄ at the newest bar;  value = (close − line)/|line| · 100"),
+  O("ta-linreg-slope", "Regression Slope (20)", "Regression", "%/bar", "higher", [-0.1, 0.1],
+    "The 20-bar regression line's own slope, in % of the line per bar. Unlike an EMA slope this measures the whole window's trend, so one spike cannot flip it.",
+    "b from the least-squares fit above;  Slope% = b/|line| · 100"),
+  O("ta-linreg-r2", "Regression R² (20)", "Regression", "", "higher", [0.2, 0.8],
+    "How much of the last 20 bars' movement a straight line explains, 0…1. High = a clean trend any trend reading can be trusted in; low = chop where it is noise.",
+    "R² = (Σ(x−x̄)(c−ȳ))² / (Σ(x−x̄)²·Σ(c−ȳ)²) over the same 20-bar window; NaN on a perfectly flat window (no variance to explain)"),
+  O("ta-kama-dist", "KAMA (10) Distance", "Moving Averages", "%", "higher", [-5, 5],
+    "Distance from Kaufman's adaptive moving average, in % of the average. Its smoothing speeds up in a clean trend and slows in chop, so this reads trend participation rather than lag. Built from the workbook's efficiency-ratio / volatility-weight pair.",
+    "ER = |cₜ − cₜ₋₁₀| / Σ|cⱼ − cⱼ₋₁| over 10 bars;  SC = (ER·(2/3 − 2/31) + 2/31)²;  KAMAₜ = KAMAₜ₋₁ + SC·(cₜ − KAMAₜ₋₁);  value = (close − KAMA)/KAMA · 100"),
+  O("ta-rsi-change", "RSI Change (9 bars)", "Momentum", "", "higher", [-10, 10],
+    "How far RSI(14) has moved in nine bars (the workbook's \"RSI Change\"). Positive means momentum is improving now, not merely high.",
+    "value = RSI(14)ₜ − RSI(14)ₜ₋₉"),
+  O("ta-rsi-mom", "RSI Momentum (3-bar mean)", "Momentum", "", "band", [30, 70],
+    "The last three RSI(14) readings averaged (the workbook's \"RSI Momentum\"). Smooths RSI's whipsaw without lengthening its lookback; 30-70 is the healthy band.",
+    "value = mean( RSI(14)ₜ, RSI(14)ₜ₋₁, RSI(14)ₜ₋₂ )"),
+  O("ta-cmb", "CMB Composite vs 13-Bar Average", "Composite", "", "higher", [-5, 5],
+    "The workbook's CMB Composite — its RSI Change plus its RSI Momentum — measured against its own 13-bar average, so the reading is centred on zero: positive means the composite is turning up, negative turning down. The workbook's BUY line is CMB above both its 13- and 33-bar averages.",
+    "CMB = (RSIₜ − RSIₜ₋₉) + mean(RSIₜ, RSIₜ₋₁, RSIₜ₋₂);  value = CMB − SMA(13, CMB)"),
+  O("ta-swing-pos", "Swing Position (5% ZigZag)", "Swing", "%", "higher", [20, 80],
+    "Where the close sits between the last CONFIRMED 5% swing low and swing high: 0 at the swing low, 100 at the swing high. The workbook's ZigZag block labels the two; this turns them into a position. A swing counts only once price has reversed 5% from it, so no later bar leaks into the value.",
+    "swing high = the peak price has reversed 5% from, swing low = the trough it has bounced 5% from;  Position% = (close − swingLow)/(swingHigh − swingLow) · 100, clamped 0-100"),
+  O("ta-fib-zone", "Fibonacci Retracement Zone (swing)", "Swing", "", "higher", [25, 75],
+    "The workbook's \"Fibonacci Professional Version\" as a continuous reading: 100 when the close has retraced 61.8% or more of the last confirmed 5% swing (the deep buy-side zone of an up leg), 0 when it has retraced 38.2% or less, 50 between. A downward swing flips it, exactly as the workbook's IF does. The workbook builds its level prices from each row's own high/low; the app derives the whole ladder from the confirmed swing, which is the framing its \"most recent swing high/low\" columns are meant to give.",
+    "retraced = (swingHigh − close)/(swingHigh − swingLow);  upward swing: retraced ≥ 0.618 → 100, ≤ 0.382 → 0, else 50;  downward swing: reversed"),
+  O("ta-fib-ext-pos", "Fibonacci Extension Progress (swing)", "Swing", "%", "higher", [0, 61.8],
+    "How far past the last confirmed swing's own extreme the close has run, in % of that swing's span: 0 at the extreme, 61.8 at the first extension target, 100 at the 200% extension the workbook lists. A pullback inside the swing reads 0 rather than a negative, so the reading never flatters a breakout that has not happened. (The workbook's extension cells subtract from the high, which lands below the low; the app measures the extension in the swing's own direction.)",
+    "progress% = max(0, (close − swingHigh)/(swingHigh − swingLow) · 100) on an upward swing, mirrored on a downward one"),
 ];
 
 /** Catalogue ids, for quick membership checks. */
@@ -647,7 +686,7 @@ export interface MegaInput {
   meta?: {
     asOf?: string | null;
     ticker?: string | null;
-    dataSource?: "cache" | "yahoo" | "none";
+    dataSource?: "cache" | "yahoo" | "nasdaq" | "stooq" | "none";
     /** Days between the last bar and the newest session; supplied by the caller
      *  that knows the cache state, so the score can declare itself stale. */
     staleDays?: number | null;

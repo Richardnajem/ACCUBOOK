@@ -365,8 +365,11 @@ describe("catalogue indicators match their published definitions", () => {
   it("every catalogue indicator is a spec, and each spec is optional by default", () => {
     // 24 workbook/catalogue entries + the two kernel legs, which joined the
     // catalogue so the balanced default is the composite the calibration
-    // measured (they used to be weighted while every backtest excluded them).
-    expect(OPTIONAL_SPECS.length).toBe(26);
+    // measured (they used to be weighted while every backtest excluded them),
+    // + the ten added from "GI 11226.xlsx": the 20-bar regression fit, slope
+    // and R², KAMA, RSI change, RSI momentum, the CMB composite, the ZigZag
+    // swing position, and the Fibonacci retracement / extension readings.
+    expect(OPTIONAL_SPECS.length).toBe(36);
     const ids = OPTIONAL_SPECS.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const spec of OPTIONAL_SPECS) {

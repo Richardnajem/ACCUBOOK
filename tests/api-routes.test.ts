@@ -276,8 +276,25 @@ describe("GET /api/mega-indicator (the payload the dashboard renders)", () => {
         date: string; score: number | null; label: string; basis: string;
         probe: unknown;
       } | null;
+      fresh: boolean;
+      fib: {
+        swingHigh: number; swingLow: number; up: boolean;
+        levels: Array<{ kind: string; ratio: number; price: number }>;
+      } | null;
     };
     expect(body.technicalError).toBeNull();
+
+    // An imported series is served as-is and never passed off as a live fetch:
+    // the route asks for fresh bars, the import is authoritative, and the
+    // payload says so instead of claiming a provider read.
+    expect(body.fresh).toBe(false);
+
+    // The Fibonacci readings ship the level prices their panel shows: five
+    // retracements and four extensions, inside a real high/low range.
+    expect(body.fib).not.toBeNull();
+    expect(body.fib!.levels).toHaveLength(9);
+    expect(body.fib!.swingHigh).toBeGreaterThan(body.fib!.swingLow);
+    for (const lv of body.fib!.levels) expect(Number.isFinite(lv.price)).toBe(true);
 
     // The informed-flow reading ships with the same payload. A flat-volume
     // synthetic series has no volume baseline and no gap, so the honest

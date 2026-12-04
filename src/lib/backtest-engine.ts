@@ -134,7 +134,7 @@ export interface WalkForwardResult {
   dateFrom: string;
   dateTo: string;
   bars: number;
-  dataSource: "cache" | "yahoo";
+  dataSource: "cache" | "yahoo" | "nasdaq" | "stooq";
   trainBars: number;
   testBars: number;
   /** The min-trades floor used to pick parameters inside each fold (null = none). */
@@ -230,7 +230,7 @@ export interface BacktestOutput {
   dateFrom: string;
   dateTo: string;
   bars: number;
-  dataSource: "cache" | "yahoo";
+  dataSource: "cache" | "yahoo" | "nasdaq" | "stooq";
   config: BacktestConfig;
   summary: BacktestSummary;
   equityCurve: EquityPoint[];
@@ -509,7 +509,7 @@ export async function runStockBacktest(config: BacktestConfig): Promise<Backtest
 export function simulateCore(
   bars: Bar[],
   meta: { symbol: string; name: string; currency: string; exchange: string },
-  source: "cache" | "yahoo",
+  source: "cache" | "yahoo" | "nasdaq" | "stooq",
   strategy: StrategyDef,
   costs: ResolvedCosts,
   config: BacktestConfig,
@@ -1116,7 +1116,7 @@ export interface ComparisonResult {
   periodsPerYear: number;
   barMinutes: number;
   barUnit: BarUnit;
-  dataSource: "cache" | "yahoo";
+  dataSource: "cache" | "yahoo" | "nasdaq" | "stooq";
   benchmarkReturnPct: number;
   benchmarkMaxDrawdownPct: number;
   benchmarkSharpe: number;
@@ -1212,7 +1212,7 @@ export interface OptimizeResult {
   dateFrom: string;
   dateTo: string;
   bars: number;
-  dataSource: "cache" | "yahoo";
+  dataSource: "cache" | "yahoo" | "nasdaq" | "stooq";
   benchmarkReturnPct: number;
   xAxis: string;
   yAxis: string;

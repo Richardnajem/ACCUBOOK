@@ -43,7 +43,7 @@ Recharts · `xlsx` / `pdf-parse` · Electron.
 |---|---|
 | `db.ts` | **SQLite access** — the storage layer everything else uses |
 | `portfolio.ts` | Holdings / trades aggregation |
-| `market-data.ts`, `quote-sources.ts`, `live-quotes.ts` | Price fetching & caching (daily bars, live quotes) |
+| `market-data.ts`, `quote-sources.ts`, `live-quotes.ts` | Price fetching & caching. Daily bars fail over Yahoo → Nasdaq → Stooq; `getDailyBars(sym, years, { fresh, crossCheck })` can skip the cache read (`fresh`) and ask a second provider for the same session (`crossCheck`); a user-imported series is never refetched. Live quotes: five keyless sources, cross-checked, `cache: "no-store"`. |
 | `intraday-data.ts` | **Intraday history** (Alpaca, minute/hour bars) for day-trading research: key from env, paginated REST, SQLite cache in `intraday_bars`/`intraday_meta`, pure `mapAlpacaBars`/`aggregateBars` helpers |
 | `price-import.ts` | Importing prices |
 | `price-history.ts` | **Price History tab's arithmetic**: window summary (change, window high/low, trailing 52-week pair, average volume, up/down sessions), CSV body, newest-first rows, and chart thinning that keeps the first and last session. Pure; pinned by `tests/price-history.test.ts` |
@@ -52,8 +52,8 @@ Recharts · `xlsx` / `pdf-parse` · Electron.
 | `rotation.ts` | **Portfolio rotation** — the Mega Score used as a buy/sell rule that actually sells: rank a universe by 12-month momentum + score, hold the top N above their 200-day average, sell what drops out. Two risk controls: `regimeExposure` (scale the book while the benchmark is under its 200-day average) and `drawdownStopPct` (equity stop, re-entry on benchmark recovery); `membership` makes the universe point-in-time. `rotationSnapshot()` scores names on their last close for the live signal. Panel: `app/dashboard/backtest/Rotation.tsx`, actions `rotation` / `rotationSignal` in `api/backtest`, holdings panel `app/dashboard/holdings/RotationSignal.tsx`. Pinned by `tests/rotation.test.ts` |
 
 **Measured honestly (point-in-time S&P 500, 2004-12 → 2026-11, 647/993 members with bars, four bear markets):** equal-weight buy & hold +1 185 % / CAGR 12.33 % / DD −55.7 %; top 5 +846 % / 10.77 % / −54.0 %; top 10 +717 % / 10.04 %; top 20 +676 % / 9.78 %; pure momentum top 10 +1 012 % / 11.59 % / −59.6 %; top 10 with half exposure below the 200-day +616 % / 9.38 % / **−33.0 %**. Short window 2019-12 → 2026-11: BH +134 % / 13.0 % / −40.0 % vs rule +122 % / 12.1 % / −36.2 %. **No variant beats equal-weight buy & hold on return.** The earlier +603 % vs +483 % figure was survivor-biased (today's 25 names carried backwards) — never quote it as the rule's edge on the index. The stop alone whipsaws: 10 % made the max drawdown worse. **Sector/industry ETFs (26 funds) re-measured 2026-12-01 on three start dates: only the risk reduction is robust.** 2006-12 start: EW B&H +621 % / 10.41 % / −49.2 %; top 3 mom+score +670 % / 10.77 % / −54.7 %; top 3 with half exposure below the 200-day **+723 % / 11.14 % / Sharpe 0.65 / −36.1 %**; pure momentum top 3 +346 % / 7.78 %. 2005-11 start: B&H +709 % / 10.48 %; top 3 +669 % / 10.22 %; top 3 half +675 % / 10.26 % / −36.1 %. 2007-12 start: B&H +590 % / 10.72 %; top 3 +512 % / 10.02 %; top 3 half +532 % / 10.21 % / −40.8 %. So: the score's rank beats pure momentum by 2.3-3.3 pt of CAGR in every window and half exposure cuts the worst loss to −31…−36 %, but the rule's return edge over B&H flips sign with the start date (+0.4 pt on 2006-12, −0.3 to −0.7 pt on the other two). Never quote one sector window as the rule beating buy & hold. Mid-caps untested (no free PIT S&P 400 list). |
-| `ta.ts`, `strategies.ts`, `backtest-engine.ts` | Technical analysis + backtesting. `strategies.ts` holds the catalogue: the slow **Mega Score Regime** (`mega_score`, 70/25) and the opt-in **Mega Score Fast** (`mega_score_fast`: velocity entry + ATR trailing stop, defaults measured). `backtest-engine.ts` owns the simulation, the trailing-stop exit, and the metrics (incl. the 0-100 risk factor). |
-| `custom-indicators.ts`, `indicator-suggestions.ts` | Indicator definitions |
+| `ta.ts`, `strategies.ts`, `backtest-engine.ts` | Technical analysis + backtesting. `strategies.ts` holds the catalogue: the slow **Mega Score Regime** (`mega_score`, 70/25) and the opt-in **Mega Score Fast** (`mega_score_fast`: velocity entry + ATR trailing stop, defaults measured). `backtest-engine.ts` owns the simulation, the trailing-stop exit, and the metrics (incl. the 0-100 risk factor). `ta.ts` also carries the plain least-squares `linearRegression` (fit / slope / R²), Kaufman's adaptive `kama`, the causal `swingAnchors`/`zigzagSwingPosition` and the Fibonacci zone readings built on those anchors (`fibRetracementZone`, `fibExtensionProgress`) — the maths behind the ten indicators added from `GI 11226.xlsx`, pinned by `tests/indicators-gi11226.test.ts`. |
+| `custom-indicators.ts`, `indicator-suggestions.ts` | Indicator definitions. `normalizePastedFormula` turns a formula copied from an indicator site into the sandbox's language (`ta.sma` → `sma`, `close[1]` → `prev(close, 1)`, a numeric `input.int` length → its number) and reports what it cannot express; both formula editors call it on paste. |
 | `mega-indicator.ts`, `mega-score.ts`, `mega-overrides.ts`, `mega-prefs.ts`, `mega-history.ts` | The "mega indicator" scoring system |
 | `mega-calibration.ts` | **Training** the mega system: weights + buy/sell bands fitted on a chronological train window, scored on the held-out tail (coordinate descent over grouped indicators, benchmark-relative objective, trial-count/deflated-Sharpe diagnostic) |
 | `backup.ts`, `export.ts` | Backup / export (`csvText` + `downloadTextFile` are the shared helpers) |
@@ -243,6 +243,10 @@ parameter with a wide range, decide its `sweep` flag in the same commit.
 Every indicator can be edited in place (`IndicatorOverride` in `mega-indicator.ts`):
 its name/unit/description, its scoring rule, and `formula` — a user expression that
 **replaces** the built-in calculation, compiled by `custom-indicators.ts`'s sandbox.
+Both formula boxes accept a pasted formula: `normalizePastedFormula` rewrites it on
+paste and the rewrites (and anything the sandbox cannot do) are listed under the
+field, so a snippet from an indicator site does not fail as an unexplained parse
+error. Each indicator's own calculation can be copied from the right-click panel.
 `specsWithOverrides()` applies the patch list (a missing field keeps the built-in),
 `computeMegaIndicator` and `computeMegaScoreSeries` both take the map, and the routes
 (`mega-indicator`, `mega-history`, `backtest` → `megaOverrides`) carry it from the
@@ -572,6 +576,28 @@ deleting, because deleting first and storing only the requested window let a
 1-year request shrink a 10-year cache. `tests/basis-guard.test.ts` pins all four
 cases. A seam of mixed bases is invisible in the UI and corrupts every indicator
 and backtest that reads the cache, so do not relax this to "same source only".
+
+## Live readings fetch, they do not serve the store
+
+`GET /api/mega-indicator` calls `getDailyBars(sym, 3, { fresh: true, crossCheck: true })`,
+so a reading the user reads as "now" is fetched from a provider on that request
+rather than served from the SQLite series. The response carries `fresh`,
+`dataSource` (the provider that answered, or `"cache"` when none did) and
+`crossCheck` (the other provider's close for the same session and the gap as a %),
+and the dashboard header renders all three — so "is this live?" is answered by the
+payload, not assumed.
+
+The store is still **written**: that series is what backtests, score history and
+offline use read. It is a ledger, not a served response — refetching years of bars
+on every request would rate-limit the app and break the look-ahead-safe history
+tests. The one deliberate exception is a series the user imported
+(`price_meta.source = 'import'`): it is authoritative, never refetched, and the
+reading says `fresh: false` instead of pretending a provider answered.
+
+Cross-checks compare closes, not bases. Yahoo is dividend-adjusted and Nasdaq raw,
+so a few basis points of difference is normal; a large one means one feed is wrong
+or a day behind. `tests/api-routes.test.ts` pins the imported case, `fresh` and the
+nine Fibonacci level prices.
 
 ## Losing-trade evidence and its report
 

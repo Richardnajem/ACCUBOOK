@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDailyBars } from "@/lib/market-data";
+import { getDailyBars, type BarCrossCheck } from "@/lib/market-data";
 import { latestFlowReading, type FlowReading } from "@/lib/flow-anomalies";
 import {
   sma, ema, rsi, macd, bollinger, atr, rollingMax, rollingMin, stochastic, cci, stdev, williamsR, stochRsi,
@@ -7,6 +7,8 @@ import {
   donchianPosition, rangePosition, adl, chaikinMoneyFlow, chaikinOscillator,
   balanceOfPower, cmo, percentSlope,
   connorsRsi, coppock, pmo, dpo, emv, atrStop,
+  linearRegression, kama, zigzagSwingPosition,
+  swingAnchors, fibRetracementZone, fibExtensionProgress, fibLadder, type FibLevel,
 } from "@/lib/ta";
 import { ALL_SPECS, MA_PERIODS, computeMegaIndicator, defaultWeights, WeightMap, type IndicatorOverrideMap } from "@/lib/mega-indicator";
 import { suggestIndicators, median, type SuggestionContext } from "@/lib/indicator-suggestions";
@@ -20,7 +22,7 @@ export const dynamic = "force-dynamic";
 interface TechnicalRaw {
   values: Record<string, number>;
   asOf: string | null;
-  dataSource: "cache" | "yahoo" | "none";
+  dataSource: "cache" | "yahoo" | "nasdaq" | "stooq" | "none";
   ticker: string | null;
   error: string | null;
   /** Spec objects for user-defined indicators that evaluated successfully. */
@@ -31,6 +33,21 @@ interface TechnicalRaw {
   context: SuggestionContext | null;
   /** Informed-flow / probe reading for the same bars (null when there are none). */
   flow: FlowReading | null;
+  /** The confirmed swing's Fibonacci ladder, for the right-click panel. */
+  fib: FibLadderInfo | null;
+  /** True when the bars were fetched from a provider on this request. */
+  fresh: boolean;
+  /** A second provider's close for the same session, when one answered. */
+  crossCheck: BarCrossCheck | null;
+}
+
+/** The swing the Fibonacci readings are measured against, and its level prices. */
+export interface FibLadderInfo {
+  swingHigh: number;
+  swingLow: number;
+  /** True when the last confirmed swing ran low → high. */
+  up: boolean;
+  levels: FibLevel[];
 }
 
 async function technicalRaw(
@@ -40,11 +57,19 @@ async function technicalRaw(
 ): Promise<TechnicalRaw> {
   const empty: TechnicalRaw = {
     values: {}, asOf: null, dataSource: "none", ticker: null, error: null,
-    customSpecs: [], warnings: [], context: null, flow: null,
+    customSpecs: [], warnings: [], context: null, flow: null, fib: null,
+    fresh: false, crossCheck: null,
   };
   if (!ticker) return empty;
   try {
-    const { bars, meta, source } = await getDailyBars(ticker.trim().toUpperCase(), 3);
+    // The indicator is read as "now", so it never serves a stored series: the
+    // bars are fetched fresh and a second provider is asked for the same
+    // session, so the reading can name what agrees with it.
+    const { bars, meta, source, fresh, crossCheck } = await getDailyBars(
+      ticker.trim().toUpperCase(),
+      3,
+      { fresh: true, crossCheck: true },
+    );
     if (bars.length < 30) return { ...empty, ticker, error: `Not enough price history for ${ticker} (${bars.length} bars).` };
 
     const close = bars.map((b) => b.close);
@@ -137,6 +162,46 @@ async function technicalRaw(
     const n = close.length;
     const slope = kernel.slope[last];
     if (Number.isFinite(kernel.residual[last])) residualPct = kernel.residual[last];
+
+    // 12. "GI 11226": the plain 20-bar least-squares regression, KAMA(10), the
+    // RSI change / momentum pair and the CMB composite built from them, and the
+    // last confirmed 5% swing position. All trailing, like the kernel pair.
+    const lin20 = linearRegression(close, 20);
+    const linFitPct = Number.isFinite(lin20.fit[last]) && lin20.fit[last] !== 0
+      ? ((px - lin20.fit[last]) / Math.abs(lin20.fit[last])) * 100
+      : NaN;
+    const kama10 = kama(close, 10);
+    const kamaDist = Number.isFinite(kama10[last]) && kama10[last] !== 0
+      ? ((px - kama10[last]) / kama10[last]) * 100
+      : NaN;
+    const swingPos = zigzagSwingPosition(high, low, close, 5)[last];
+    const anchors = swingAnchors(high, low, close, 5);
+    const fibZone = fibRetracementZone(anchors, close)[last];
+    const fibExt = fibExtensionProgress(anchors, close)[last];
+    const swingUp = anchors.up[last] === 1;
+    const fibInfo: FibLadderInfo | null =
+      Number.isFinite(anchors.high[last]) && Number.isFinite(anchors.low[last]) && anchors.high[last] > anchors.low[last]
+        ? {
+            swingHigh: anchors.high[last],
+            swingLow: anchors.low[last],
+            up: swingUp,
+            levels: fibLadder(anchors.high[last], anchors.low[last], swingUp),
+          }
+        : null;
+    const rsiMom3 = windowMean(r, 3);
+    const rsiChange9 = last >= 9 && Number.isFinite(r[last]) && Number.isFinite(r[last - 9])
+      ? r[last] - r[last - 9]
+      : NaN;
+    const cmbSeries: number[] = new Array(n).fill(NaN);
+    for (let i = 9; i < n; i++) {
+      if (Number.isFinite(r[i]) && Number.isFinite(r[i - 9]) && Number.isFinite(rsiMom3[i])) {
+        cmbSeries[i] = (r[i] - r[i - 9]) + rsiMom3[i];
+      }
+    }
+    const cmbAvg = windowMean(cmbSeries, 13);
+    const cmbValue = Number.isFinite(cmbSeries[last]) && Number.isFinite(cmbAvg[last])
+      ? cmbSeries[last] - cmbAvg[last]
+      : NaN;
 
     // 12. SMA/EMA family (10-200): price distance in % (above MA = bullish)
     const maValues: Record<string, number> = {};
@@ -293,6 +358,16 @@ async function technicalRaw(
         "ta-emv-14": emv14[last],
         "ta-atr-stop": atrStopPct,
         "ta-dist-52w-low": dist52Low,
+        "ta-linreg-fit": linFitPct,
+        "ta-linreg-slope": lin20.slope[last],
+        "ta-linreg-r2": lin20.r2[last],
+        "ta-kama-dist": kamaDist,
+        "ta-rsi-change": rsiChange9,
+        "ta-rsi-mom": rsiMom3[last],
+        "ta-cmb": cmbValue,
+        "ta-swing-pos": swingPos,
+        "ta-fib-zone": fibZone,
+        "ta-fib-ext-pos": fibExt,
         ...maValues,
         ...(customRes?.values ?? {}),
     };
@@ -334,6 +409,9 @@ async function technicalRaw(
       // from the same bars; the drift is the symbol's own (no market series is
       // fetched here), which the reading's basis string states.
       flow: latestFlowReading(bars),
+      fib: fibInfo,
+      fresh,
+      crossCheck,
     };
   } catch (e) {
     return { ...empty, ticker, error: e instanceof Error ? e.message : "Failed to load market data." };
@@ -436,6 +514,9 @@ export async function GET(request: NextRequest) {
       ...result,
       suggestions,
       flow: technical.flow,
+      fib: technical.fib,
+      fresh: technical.fresh,
+      crossCheck: technical.crossCheck,
       technicalError: technical.error,
       warnings: customParseError ? [customParseError, ...technical.warnings] : technical.warnings,
       customCount: technical.customSpecs.length,

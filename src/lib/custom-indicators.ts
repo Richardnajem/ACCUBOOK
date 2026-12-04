@@ -84,6 +84,100 @@ export const FORMULA_HELP: string[] = [
   "Operators: + − × ÷ % ^ and comparisons > < >= <= == !=",
 ];
 
+// ─── Pasting a formula from elsewhere ──────────────────────────
+
+/** What a paste produced: the formula to use, what changed, what to know. */
+export interface PasteResult {
+  text: string;
+  /** Rewrites that were applied, in the order they were made. */
+  notes: string[];
+  /** Things the sandbox cannot express — reported, never dropped silently. */
+  warnings: string[];
+}
+
+/**
+ * Normalise text copied from an indicator website (TradingView/Pine, a blog, a
+ * spreadsheet column) into this sandbox's formula language.
+ *
+ * The sandbox has no variables, no statements and no ternaries: a formula is ONE
+ * expression over OHLCV. So a paste is rewritten, not trusted:
+ *   ta.sma(close, 20)          → sma(close, 20)      (namespace dropped)
+ *   close[1]                   → prev(close, 1)      (history reference)
+ *   len = input.int(20) … len  → … 20               (numeric assignments)
+ *   // … and /* … *\/           → removed
+ * Anything it cannot express is reported in `warnings` instead of being quietly
+ * turned into something else.
+ */
+export function normalizePastedFormula(raw: string): PasteResult {
+  const notes: string[] = [];
+  const warnings: string[] = [];
+  let text = (raw || "").replace(/\r\n?/g, "\n");
+
+  if (
+    /^\s*\/\/@version/m.test(text) ||
+    /\b(?:indicator|study|strategy|plot|plotshape|bgcolor|alertcondition|strategy\.(?:entry|exit|close|long|short))\s*\(/.test(text)
+  ) {
+    warnings.push("That is a whole Pine script — the sandbox takes a single calculation, not a script.");
+  }
+
+  const beforeComments = text;
+  text = text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+  if (text !== beforeComments) notes.push("removed comments");
+
+  // `name = 20` / `name = input.int(20)` → the number, everywhere it is used.
+  const assignments = new Map<string, number>();
+  text = text.replace(
+    /^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:input\.(?:int|float|source|string)\s*\(\s*)?(-?\d+(?:\.\d+)?)\s*\)?[ \t]*$/gm,
+    (match, name: string, num: string) => {
+      if (Object.prototype.hasOwnProperty.call(VARS, name)) return match;
+      assignments.set(name, Number(num));
+      return " ";
+    },
+  );
+  for (const [name, value] of assignments) {
+    text = text.replace(new RegExp(`\\b${name}\\b`, "g"), String(value));
+  }
+  if (assignments.size) notes.push(`substituted ${[...assignments.keys()].join(", ")}`);
+
+  // Inline period inputs: input.int(20, minval = 1) → 20
+  const beforeInput = text;
+  text = text.replace(/\binput\.(?:int|float|source|string)\s*\(\s*(-?\d+(?:\.\d+)?)\s*[^()]*\)/g, "$1");
+  if (text !== beforeInput) notes.push("unwrapped input.(…) to its number");
+
+  // Namespaced calls: ta.sma(…) → sma(…), math.abs(…) → abs(…)
+  const beforeNs = text;
+  text = text.replace(/\b(?:ta|math|num|series)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)/g, "$1");
+  if (text !== beforeNs) notes.push("dropped the ta./math. prefix");
+
+  // Pine history references: close[1] → prev(close, 1)
+  const beforeRef = text;
+  text = text.replace(/\b(open|high|low|close|volume|hl2|hlc3|ohlc4)\s*\[\s*(\d+)\s*\]/g, "prev($1, $2)");
+  if (text !== beforeRef) notes.push("rewrote close[1] as prev(close, 1)");
+
+  // nz(x) → (x): the sandbox already propagates a gap instead of defaulting it.
+  const beforeNz = text;
+  text = text.replace(/\bnz\s*\(/g, "(");
+  if (text !== beforeNz) notes.push("turned nz(…) into a plain group");
+
+  // A ternary has no equivalent here — say so rather than produce nonsense.
+  if (/\S\s*\?\s*\S/.test(text)) {
+    warnings.push("a `? :` choice is not supported — write it as (condition) * a + (1 - condition) * b");
+  }
+  if (/\b(?:var|if|for|while|switch|plot|return|iff?)\b/.test(text)) {
+    warnings.push("statements (var/if/for/plot) are not supported — only a single expression is");
+  }
+
+  text = text.replace(/\s+/g, " ").replace(/;\s*$/, "").trim();
+  if (!text) {
+    warnings.push("nothing that looks like a calculation was found");
+  } else if (text.length > MAX_FORMULA_LEN) {
+    warnings.push(`the formula is longer than ${MAX_FORMULA_LEN} characters and was cut`);
+    text = text.slice(0, MAX_FORMULA_LEN);
+  }
+
+  return { text, notes, warnings };
+}
+
 // ─── Tokenizer ──────────────────────────────────────────────────
 
 type Tok =

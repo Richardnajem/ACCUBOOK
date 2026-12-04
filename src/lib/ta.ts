@@ -1282,3 +1282,257 @@ export function kernelRegression(
 
   return { fit, slope, residual };
 }
+
+/**
+ * ORDINARY LEAST-SQUARES LINEAR REGRESSION over a TRAILING window — the plain
+ * straight-line fit (not the kernel-weighted one above). Every bar is fit
+ * against the previous `period` closes, with x = the bar's offset inside that
+ * window, so the fitted value is evaluated at the current bar and the series is
+ * causal: a backtest can reproduce it bar for bar.
+ *
+ *   fit    — the regression value at bar t
+ *   slope  — the line's own slope, % of the fitted value per bar
+ *   r2     — how much of the window's variance the line explains (0…1); NaN
+ *            when the window is flat, because a constant has no variance for a
+ *            line to explain
+ */
+export function linearRegression(
+  values: number[],
+  period = 20,
+): { fit: number[]; slope: number[]; r2: number[] } {
+  const n = values.length;
+  const fit = new Array(n).fill(NaN);
+  const slope = new Array(n).fill(NaN);
+  const r2 = new Array(n).fill(NaN);
+  if (period < 2) return { fit, slope, r2 };
+  const xBar = (period - 1) / 2;
+  let sxx = 0;
+  for (let x = 0; x < period; x++) sxx += (x - xBar) ** 2;
+  for (let i = period - 1; i < n; i++) {
+    let ok = true;
+    let mean = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const v = values[j];
+      if (!Number.isFinite(v)) { ok = false; break; }
+      mean += v;
+    }
+    if (!ok) continue;
+    mean /= period;
+    let sxy = 0;
+    let syy = 0;
+    for (let x = 0; x < period; x++) {
+      const dy = values[i - period + 1 + x] - mean;
+      sxy += (x - xBar) * dy;
+      syy += dy * dy;
+    }
+    const b = sxy / sxx;              // per bar
+    const at = mean + b * xBar;       // the line at x = period − 1
+    if (!Number.isFinite(at) || !Number.isFinite(b)) continue;
+    fit[i] = at;
+    if (at !== 0) slope[i] = (b / Math.abs(at)) * 100;
+    // A flat window has no variance to explain, so R² is undefined, not 1.
+    if (syy > 0) r2[i] = Math.max(0, Math.min(1, (sxy * sxy) / (sxx * syy)));
+  }
+  return { fit, slope, r2 };
+}
+
+/**
+ * Kaufman's ADAPTIVE MOVING AVERAGE (KAMA).
+ *
+ * The smoothing constant is driven by the Efficiency Ratio (net move ÷ path
+ * travelled): a clean trend gets a fast constant, chop gets a slow one. The
+ * workbook's "Efficiency Ratio" and "Volatility Weight" columns are the same
+ * two ingredients. Seeded on the first bar that has a full ER window; NaN
+ * before that.
+ */
+export function kama(values: number[], erPeriod = 10, fast = 2, slow = 30): number[] {
+  const out: number[] = new Array(values.length).fill(NaN);
+  if (erPeriod < 1 || fast < 1 || slow < fast) return out;
+  const fastSc = 2 / (fast + 1);
+  const slowSc = 2 / (slow + 1);
+  let prev = NaN;
+  for (let i = erPeriod; i < values.length; i++) {
+    let path = 0;
+    let ok = true;
+    for (let j = i - erPeriod + 1; j <= i; j++) {
+      const d = Math.abs(values[j] - values[j - 1]);
+      if (!Number.isFinite(d)) { ok = false; break; }
+      path += d;
+    }
+    if (!ok || !Number.isFinite(values[i])) continue;
+    const net = Math.abs(values[i] - values[i - erPeriod]);
+    const er = path > 0 ? net / path : 0;
+    const sc = (er * (fastSc - slowSc) + slowSc) ** 2;
+    prev = Number.isFinite(prev) ? prev + sc * (values[i] - prev) : values[i];
+    out[i] = prev;
+  }
+  return out;
+}
+
+/**
+ * Where price sits between the last CONFIRMED swing low and swing high, 0-100
+ * (the workbook's ZIGZAG / swing columns, expressed as a reading instead of a
+ * label). A swing is only confirmed once price has reversed `pct` percent from
+ * it, so nothing reads a bar that has not happened yet — the series is causal
+ * and a backtest can reproduce it.
+ */
+export interface SwingAnchors {
+  /** The last confirmed swing high at each bar (NaN until one is confirmed). */
+  high: number[];
+  /** The last confirmed swing low at each bar. */
+  low: number[];
+  /** 1 when the last confirmed swing ran low → high, 0 when it ran high → low. */
+  up: number[];
+}
+
+/**
+ * Swing anchors from a `pct` ZigZag: the peak price has reversed `pct` from and
+ * the trough it has bounced `pct` from. Causal — a swing is only published once
+ * the reversal that confirms it has happened, so a later bar can never change an
+ * earlier anchor.
+ */
+export function swingAnchors(
+  highs: number[],
+  lows: number[],
+  closes: number[],
+  pct = 5,
+): SwingAnchors {
+  const n = closes.length;
+  const high: number[] = new Array(n).fill(NaN);
+  const low: number[] = new Array(n).fill(NaN);
+  const up: number[] = new Array(n).fill(NaN);
+  if (n === 0) return { high, low, up };
+  const move = pct / 100;
+  let rising = true;
+  let peak = highs[0];
+  let trough = lows[0];
+  let lastHigh = NaN;
+  let lastLow = NaN;
+  let lastUp = NaN;
+  for (let i = 1; i < n; i++) {
+    if (rising) {
+      if (highs[i] > peak) peak = highs[i];
+      if (peak > 0 && closes[i] <= peak * (1 - move)) {
+        lastHigh = peak;      // confirmed: price reversed this far off the high
+        lastUp = 1;
+        rising = false;
+        trough = lows[i];
+      }
+    } else {
+      if (lows[i] < trough) trough = lows[i];
+      if (trough > 0 && closes[i] >= trough * (1 + move)) {
+        lastLow = trough;     // confirmed: price bounced this far off the low
+        lastUp = 0;
+        rising = true;
+        peak = highs[i];
+      }
+    }
+    high[i] = lastHigh;
+    low[i] = lastLow;
+    up[i] = lastUp;
+  }
+  return { high, low, up };
+}
+
+export function zigzagSwingPosition(
+  highs: number[],
+  lows: number[],
+  closes: number[],
+  pct = 5,
+): number[] {
+  const anchors = swingAnchors(highs, lows, closes, pct);
+  const out: number[] = new Array(closes.length).fill(NaN);
+  for (let i = 0; i < closes.length; i++) {
+    const h = anchors.high[i];
+    const l = anchors.low[i];
+    if (Number.isFinite(h) && Number.isFinite(l) && h > l) {
+      out[i] = Math.max(0, Math.min(100, ((closes[i] - l) / (h - l)) * 100));
+    }
+  }
+  return out;
+}
+
+/**
+ * Fibonacci RETRACEMENT ZONE on the last confirmed swing — the workbook's
+ * "Fibonacci Professional Version" as a continuous reading: 100 when the close
+ * has retraced 61.8% or more of an upward swing (the deep, buy-side zone), 0
+ * when it has retraced 38.2% or less, 50 in between. A downward swing flips the
+ * sign, exactly as the workbook's IF does.
+ *
+ * The workbook computes its level prices from each row's own high/low (a
+ * level can never be outside that bar's range) but reads direction from its
+ * swing columns; deriving the whole ladder from the confirmed swing is what
+ * those columns are meant to give, and it is the only way the retracement is a
+ * real fraction of a real leg.
+ */
+export function fibRetracementZone(anchors: SwingAnchors, closes: number[]): number[] {
+  const out: number[] = new Array(closes.length).fill(NaN);
+  for (let i = 0; i < closes.length; i++) {
+    const h = anchors.high[i];
+    const l = anchors.low[i];
+    if (!Number.isFinite(h) || !Number.isFinite(l) || h <= l) continue;
+    const retraced = (h - closes[i]) / (h - l);   // 0 at the swing high, 1 at the low
+    const up = anchors.up[i] === 1;
+    if (retraced >= 0.618) out[i] = up ? 100 : 0;
+    else if (retraced <= 0.382) out[i] = up ? 0 : 100;
+    else out[i] = 50;
+  }
+  return out;
+}
+
+/**
+ * Fibonacci EXTENSION PROGRESS on the last confirmed swing: how far past the
+ * swing's own extreme the close has run, in % of the swing's span — 0 at the
+ * extreme, 61.8 at the first extension target, 100 at the 200% extension the
+ * workbook lists. A pullback inside the swing reads 0 rather than a negative.
+ */
+export function fibExtensionProgress(anchors: SwingAnchors, closes: number[]): number[] {
+  const out: number[] = new Array(closes.length).fill(NaN);
+  for (let i = 0; i < closes.length; i++) {
+    const h = anchors.high[i];
+    const l = anchors.low[i];
+    if (!Number.isFinite(h) || !Number.isFinite(l) || h <= l) continue;
+    const beyond = anchors.up[i] === 1 ? closes[i] - h : l - closes[i];
+    out[i] = Math.max(0, (beyond / (h - l)) * 100);
+  }
+  return out;
+}
+
+/** The retracement ratios the workbook lists (its CK…CO columns). */
+export const FIB_RETRACEMENTS: readonly number[] = [0.236, 0.382, 0.5, 0.618, 0.786];
+/** The extension ratios the workbook lists (its CP…CS columns). */
+export const FIB_EXTENSIONS: readonly number[] = [1.272, 1.618, 2, 2.618];
+
+export interface FibLevel {
+  kind: "retracement" | "extension";
+  ratio: number;
+  price: number;
+}
+
+/**
+ * The level PRICES for one confirmed swing, in the swing's own direction:
+ * retracements step back from the extreme (23.6% down to 78.6% of the leg) and
+ * extensions step past its far end (1.272 to 2.618 times the leg). Empty when
+ * there is no swing to measure, so a caller never shows levels for a range that
+ * does not exist.
+ */
+export function fibLadder(swingHigh: number, swingLow: number, up: boolean): FibLevel[] {
+  if (!Number.isFinite(swingHigh) || !Number.isFinite(swingLow) || swingHigh <= swingLow) return [];
+  const span = swingHigh - swingLow;
+  const levels: FibLevel[] = [];
+  for (const ratio of FIB_RETRACEMENTS) {
+    levels.push({
+      kind: "retracement",
+      ratio,
+      price: up ? swingHigh - span * ratio : swingLow + span * ratio,
+    });
+  }
+  for (const ratio of FIB_EXTENSIONS) {
+    levels.push({
+      kind: "extension",
+      ratio,
+      price: up ? swingLow + span * ratio : swingHigh - span * ratio,
+    });
+  }
+  return levels;
+}

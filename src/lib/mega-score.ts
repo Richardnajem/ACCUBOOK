@@ -19,6 +19,8 @@ import {
   donchianPosition, rangePosition, adl, chaikinMoneyFlow, chaikinOscillator,
   balanceOfPower, cmo, percentSlope,
   connorsRsi, coppock, pmo, dpo, emv, atrStop, rollingMin, kernelRegression,
+  linearRegression, kama, zigzagSwingPosition,
+  swingAnchors, fibRetracementZone, fibExtensionProgress,
 } from "./ta";
 import { evaluateCustomSeries, evalFormula, type CustomIndicatorDef } from "./custom-indicators";
 
@@ -319,6 +321,46 @@ export function computeMegaScoreSeries(
     for (let i = 0; i < n; i++) {
       if (Number.isFinite(kernel.slope[i])) put("ta-kernel-slope")[i] = kernel.slope[i];
       if (Number.isFinite(kernel.residual[i])) put("ta-kernel-residual")[i] = kernel.residual[i];
+    }
+  }
+
+  // ─── "GI 11226": the plain least-squares regression, KAMA, the RSI
+  // change/momentum pair (and the CMB composite built from them) and the
+  // last confirmed 5% swing. Every one is trailing, like the kernel pair. ──
+  {
+    const lin = linearRegression(close, 20);
+    const kama10 = kama(close, 10);
+    const swing = zigzagSwingPosition(high, low, close, 5);
+    const anchors = swingAnchors(high, low, close, 5);
+    const fibZone = fibRetracementZone(anchors, close);
+    const fibExt = fibExtensionProgress(anchors, close);
+    const rsiMom3 = windowMean(rsi14, 3);
+    const rsiChange9: number[] = new Array(n).fill(NaN);
+    const cmb: number[] = new Array(n).fill(NaN);
+    for (let i = 9; i < n; i++) {
+      if (Number.isFinite(rsi14[i]) && Number.isFinite(rsi14[i - 9])) {
+        rsiChange9[i] = rsi14[i] - rsi14[i - 9];
+      }
+      if (Number.isFinite(rsiChange9[i]) && Number.isFinite(rsiMom3[i])) {
+        cmb[i] = rsiChange9[i] + rsiMom3[i];
+      }
+    }
+    const cmbAvg = windowMean(cmb, 13);
+    for (let i = 0; i < n; i++) {
+      if (Number.isFinite(lin.fit[i]) && lin.fit[i] !== 0) {
+        put("ta-linreg-fit")[i] = ((close[i] - lin.fit[i]) / Math.abs(lin.fit[i])) * 100;
+      }
+      if (Number.isFinite(lin.slope[i])) put("ta-linreg-slope")[i] = lin.slope[i];
+      if (Number.isFinite(lin.r2[i])) put("ta-linreg-r2")[i] = lin.r2[i];
+      if (Number.isFinite(kama10[i]) && kama10[i] !== 0) {
+        put("ta-kama-dist")[i] = ((close[i] - kama10[i]) / kama10[i]) * 100;
+      }
+      if (Number.isFinite(swing[i])) put("ta-swing-pos")[i] = swing[i];
+      if (Number.isFinite(fibZone[i])) put("ta-fib-zone")[i] = fibZone[i];
+      if (Number.isFinite(fibExt[i])) put("ta-fib-ext-pos")[i] = fibExt[i];
+      if (Number.isFinite(rsiChange9[i])) put("ta-rsi-change")[i] = rsiChange9[i];
+      if (Number.isFinite(rsiMom3[i])) put("ta-rsi-mom")[i] = rsiMom3[i];
+      if (Number.isFinite(cmb[i]) && Number.isFinite(cmbAvg[i])) put("ta-cmb")[i] = cmb[i] - cmbAvg[i];
     }
   }
 

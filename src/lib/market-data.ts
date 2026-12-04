@@ -276,7 +276,7 @@ async function fetchStooqDaily(symbol: string): Promise<{ bars: Bar[]; meta: Cac
 // cache is tagged per symbol and a source switch invalidates the old rows
 // instead of blending them. Nasdaq is gated to ≤1-year windows because its
 // historical endpoint silently returns null rows for older ranges.
-type BarSource = "nasdaq" | "yahoo" | "stooq";
+export type BarSource = "nasdaq" | "yahoo" | "stooq";
 export async function fetchDailyWithFailover(symbol: string, years: number): Promise<{ bars: Bar[]; meta: CachedMeta; source: BarSource }> {
   const errors: string[] = [];
 
@@ -336,7 +336,75 @@ export function basisMismatch(
   return (cachedSource ?? null) !== (incomingSource ?? null);
 }
 
-export async function getDailyBars(symbol: string, years = 10): Promise<{ bars: Bar[]; meta: CachedMeta; source: "cache" | "yahoo" }> {
+/** A second provider's close for the same session, for a live cross-check. */
+export interface BarCrossCheck {
+  source: BarSource;
+  date: string;
+  close: number;
+  /** second source minus primary, as % of the primary close */
+  diffPct: number;
+}
+
+/**
+ * Asks the OTHER provider for the same session and reports its close.
+ *
+ * The two bases differ (Yahoo is dividend-adjusted, Nasdaq is raw), so the
+ * difference is small but rarely exactly zero: on a fresh session it should be
+ * a few basis points, and a number that is not says one feed is wrong or one
+ * day behind. Any failure here returns null — a second opinion that cannot be
+ * fetched must never fail the reading it was meant to check.
+ */
+async function crossCheckLatest(
+  symbol: string,
+  primary: { source: BarSource; date: string | null; close: number },
+): Promise<BarCrossCheck | null> {
+  if (!primary.date || !Number.isFinite(primary.close) || primary.close <= 0) return null;
+  try {
+    const altSource: BarSource = primary.source === "yahoo" ? "nasdaq" : "yahoo";
+    const alt =
+      altSource === "nasdaq"
+        ? await fetchNasdaqDaily(symbol, 1)
+        : await fetchYahooDaily(
+            symbol,
+            Math.floor((Date.now() - 30 * 86400_000) / 1000),
+            Math.floor(Date.now() / 1000),
+          );
+    const bars = validateBars(alt.bars);
+    if (bars.length === 0) return null;
+    const sameDay = bars.find((b) => b.date === primary.date) ?? bars[bars.length - 1];
+    return {
+      source: altSource,
+      date: sameDay.date,
+      close: sameDay.close,
+      diffPct: ((sameDay.close - primary.close) / primary.close) * 100,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Daily bars for one symbol.
+ *
+ * `fresh` skips the cache READ entirely and goes to the providers (still
+ * writing the result to the store, which is what backtests, score history and
+ * offline use read — that store is a series, not a served response). Use it for
+ * anything the user reads as "now".
+ * `crossCheck` asks a second provider for the same session and reports its
+ * close, so a live reading can say which sources agree instead of asserting one.
+ */
+export async function getDailyBars(
+  symbol: string,
+  years = 10,
+  opts: { fresh?: boolean; crossCheck?: boolean } = {},
+): Promise<{
+  bars: Bar[];
+  meta: CachedMeta;
+  source: "cache" | BarSource;
+  /** True when a provider answered on THIS call (the rows are then read back from the store). */
+  fresh: boolean;
+  crossCheck: BarCrossCheck | null;
+}> {
   const sym = symbol.trim().toUpperCase();
   if (!sym) throw new Error("Ticker is required.");
   if (!/^[A-Z0-9.\-^=]{1,12}$/.test(sym)) throw new Error(`"${symbol}" does not look like a valid ticker symbol.`);
@@ -356,18 +424,31 @@ export async function getDailyBars(symbol: string, years = 10): Promise<{ bars: 
   const metaRow = db.prepare("SELECT symbol, name, currency, exchange, source FROM price_meta WHERE symbol = ?").get(sym) as (CachedMeta & { source: string | null }) | undefined;
   const cached = db.prepare("SELECT MIN(date) as minDate, MAX(date) as maxDate, COUNT(*) as n FROM price_bars WHERE symbol = ?").get(sym) as { minDate: string | null; maxDate: string | null; n: number };
 
+  // A user-imported series is authoritative: /api/import/prices marks it
+  // "import" precisely so a refresh never overwrites bars the user brought in
+  // from a file (a symbol no provider serves is real data, not a miss). Asked
+  // for a fresh read, it still serves the import and says it is not fresh.
+  if (metaRow?.source === "import") {
+    const imported = db.prepare("SELECT date, open, high, low, close, volume FROM price_bars WHERE symbol = ? AND date >= ? ORDER BY date ASC").all(sym, earliest) as Bar[];
+    if (imported.length > 0) {
+      return { bars: imported, meta: metaRow, source: "cache" as const, fresh: false, crossCheck: null };
+    }
+  }
+
   const freshEnough =
     cached && cached.n > 0 &&
     cached.minDate !== null && cached.maxDate !== null &&
     cached.minDate <= earliest &&
     cached.maxDate >= lastCompleteSession;
 
-  if (freshEnough) {
+  if (!opts.fresh && freshEnough) {
     const bars = db.prepare("SELECT date, open, high, low, close, volume FROM price_bars WHERE symbol = ? AND date >= ? ORDER BY date ASC").all(sym, earliest) as Bar[];
     return {
       bars,
       meta: metaRow || { symbol: sym, name: sym, currency: "USD", exchange: "cache" },
       source: "cache" as const,
+      fresh: false,
+      crossCheck: null,
     };
   }
 
@@ -376,12 +457,35 @@ export async function getDailyBars(symbol: string, years = 10): Promise<{ bars: 
   if (failedAt && Date.now() - failedAt < FAILURE_BACKOFF_MS) {
     const fallback = db.prepare("SELECT date, open, high, low, close, volume FROM price_bars WHERE symbol = ? AND date >= ? ORDER BY date ASC").all(sym, earliest) as Bar[];
     if (fallback.length > 0) {
-      return { bars: fallback, meta: metaRow || { symbol: sym, name: sym, currency: "USD", exchange: "cache" }, source: "cache" as const };
+      return {
+        bars: fallback,
+        meta: metaRow || { symbol: sym, name: sym, currency: "USD", exchange: "cache" },
+        source: "cache" as const,
+        fresh: false,
+        crossCheck: null,
+      };
     }
     throw new Error(`Market data for ${sym} is temporarily unavailable — retry shortly.`);
   }
 
-  const fetched = await fetchDailyWithFailover(sym, years);
+  let fetched: Awaited<ReturnType<typeof fetchDailyWithFailover>>;
+  try {
+    fetched = await fetchDailyWithFailover(sym, years);
+  } catch (e) {
+    // A live read degrades to the stored series rather than failing, but it is
+    // then reported as not fresh (source "cache"), never as a provider read.
+    if (!opts.fresh) throw e;
+    const storedFallback = db.prepare("SELECT date, open, high, low, close, volume FROM price_bars WHERE symbol = ? AND date >= ? ORDER BY date ASC").all(sym, earliest) as Bar[];
+    if (storedFallback.length === 0) throw e;
+    recentFailure.set(sym, Date.now());
+    return {
+      bars: storedFallback,
+      meta: metaRow || { symbol: sym, name: sym, currency: "USD", exchange: "cache" },
+      source: "cache" as const,
+      fresh: false,
+      crossCheck: null,
+    };
+  }
   let bars = fetched.bars;
   let meta = fetched.meta;
   let source = fetched.source;
@@ -425,10 +529,18 @@ export async function getDailyBars(symbol: string, years = 10): Promise<{ bars: 
   recentFailure.delete(sym);
 
   const stored = db.prepare("SELECT date, open, high, low, close, volume FROM price_bars WHERE symbol = ? AND date >= ? ORDER BY date ASC").all(sym, earliest) as Bar[];
+  const lastStored = stored[stored.length - 1];
+  const cross = opts.crossCheck
+    ? await crossCheckLatest(sym, { source, date: lastStored?.date ?? null, close: lastStored?.close ?? NaN })
+    : null;
   return {
     bars: stored,
     meta: { ...meta, source } as CachedMeta,
-    source: "cache" as const,
+    // These rows were fetched on THIS call. Reporting "cache" here is what made
+    // a live series look like it was served from yesterday's store.
+    source,
+    fresh: true,
+    crossCheck: cross,
   };
 }
 
