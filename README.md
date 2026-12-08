@@ -195,8 +195,9 @@ leaves your machine.
   and every rebalance shows what it bought and sold.
 - **Famous strategies** — SMA/EMA crossovers, RSI mean reversion, MACD, Bollinger,
   breakout (Turtle), time-series momentum, buy & hold, the **Mega Score Regime**
-  strategy that trades the app's own composite indicator, and **Mega Score Fast**
-  (score velocity + ATR trailing stop), the opt-in higher-frequency variant
+  strategy (70/25, a crash filter that rarely sells), **Mega Score Swing** (buy/sell
+  versus the score's own trailing percentile), and **Mega Score Fast** (velocity
+  entry, stall exit, ATR trail — weekly cadence on daily bars)
   (`src/lib/strategies.ts`).
 - **Entry filters, measured and off by default** — the Mega Score strategy can require
   the buy band to hold for N days (`confirm`) and/or the close to sit above its own
@@ -513,8 +514,8 @@ Three things this run settles:
 
 **Does trading more help?** Same universe, same 15 years, same 2 bps each way,
 full window and both held-out tails (a separate run, Oct 2026 — 108 parameter sets of
-the **Mega Score Fast** rule: velocity entry + ATR trailing stop, opt-in, defaults
-re-derived from the sweep):
+the **Mega Score Fast** rule as it was then shipped (velocity entry + ATR trailing
+stop). Those defaults have since changed; this table is the old cell):
 
 | Rule | Trades / ticker / year | Win rate | Avg trade | Avg hold | Excess Sharpe | Max DD | Risk factor | Time in market |
 |---|---|---|---|---|---|---|---|---|
@@ -531,6 +532,14 @@ edge is genuinely positive (+5.9 % over a 42-day hold, net of costs) — there j
 enough of it to cover being flat 55 % of the time in a universe that went up ~10×.
 Loosening the trail, lowering the velocity bar, exiting sooner or later (30 / 35 / 40)
 and cutting the smoothing all moved the result further from the benchmark, never closer.
+
+That table is the Oct 2026 cell (entry 65 / exit 35 / +20 points over 10 days / trail
+4×ATR). It is not what the app ships now. From Dec 2026, **Mega Score Fast** defaults
+are entry 55 / exit 50 / no smoothing / +2 points over 5 sessions / trail 2×ATR, and a
+stall in the score closes the trade, so a daily-bar run can turn over about weekly.
+**Mega Score Swing** buys at the 75th percentile of the trailing 63 sessions and sells
+below the 45th, so a score that never reaches 25 still exits. Neither default is a
+claim of beating buy & hold; the 70/25 regime filter is unchanged and still rarely sells.
 
 The slow rule also does far less than its bands suggest: on the full 15-year window it
 closed exactly one trade on **22 of the 24 tickers** (AMD and NFLX are the exceptions),

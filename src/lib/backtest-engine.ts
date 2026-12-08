@@ -373,6 +373,13 @@ export interface BacktestDetail {
  * points with no explanation.
  */
 export function smoothsScore(strategyId: string): boolean {
+  return strategyId === "mega_score" || strategyId === "mega_score_fast" || strategyId === "mega_score_swing";
+}
+
+/** Strategies whose entry/exit params are absolute Mega Score levels (0–100).
+ *  Swing uses percentiles of the score's own window, so a "never reached 45"
+ *  warning would be reading a percentile as a score. */
+export function absoluteScoreBands(strategyId: string): boolean {
   return strategyId === "mega_score" || strategyId === "mega_score_fast";
 }
 
@@ -455,15 +462,15 @@ export async function runStockBacktestDetailed(config: BacktestConfig): Promise<
     undefined,
     config.megaOverrides
   );
-  const tradesComposite = smoothsScore(strategy.id);
-  const bands = tradesComposite
+  const smoothDays = smoothsScore(strategy.id) ? Math.max(1, Math.round(Number(params.smooth) || 1)) : 1;
+  const bands = absoluteScoreBands(strategy.id)
     ? {
         entry: Number(params.entry),
         exit: Number(params.exit),
-        smooth: Math.max(1, Math.round(Number(params.smooth) || 1)),
+        smooth: smoothDays,
       }
     : null;
-  const signalScores = bands && bands.smooth > 1 ? sma(series.score, bands.smooth) : series.score;
+  const signalScores = smoothDays > 1 ? sma(series.score, smoothDays) : series.score;
 
   // A dead exit must not be silent. With a long smoothing window the exit can
   // become unreachable on this ticker (10+ bars at 70/25 produced zero sells on

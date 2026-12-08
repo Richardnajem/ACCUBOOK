@@ -7,7 +7,7 @@ import {
   type ResolvedCosts,
 } from "../src/lib/backtest-engine";
 import type { Bar } from "../src/lib/market-data";
-import { defaultParams, getStrategy, megaRegimePosition, megaVelocityPosition, type StrategyDef } from "../src/lib/strategies";
+import { defaultParams, getStrategy, megaPercentilePosition, megaRegimePosition, megaVelocityPosition, type StrategyDef } from "../src/lib/strategies";
 import { computeMegaScoreSeries } from "../src/lib/mega-score";
 import { resampleBars } from "../src/lib/bar-resample";
 import { ALL_SPECS, MEGA_BASELINE, actionFor, defaultWeights } from "../src/lib/mega-indicator";
@@ -666,18 +666,80 @@ describe("megaVelocityPosition (mega_score_fast rule)", () => {
     expect(megaVelocityPosition(new Array(8).fill(80), 60, 50, 2, 1)).toEqual(new Array(8).fill(0));
   });
 
-  it("buys on a rising score and leaves when velocity rolls over", () => {
+  it("buys on a rising score and sells when the rise stalls", () => {
     const s = [50, 50, 55, 60, 65, 70, 72, 72, 72, 70, 68, 66, 64, 62, 60, 58];
     const pos = megaVelocityPosition(s, 60, 50, 2, 1);
     expect(pos[3]).toBe(1); // 60, +10 over two days
-    expect(pos[7]).toBe(1); // still high, velocity 0 — a stall is not a sell
-    expect(pos[9]).toBe(0); // 72 -> 70 = -2 over two days
+    expect(pos[7]).toBe(1); // 72 vs 70 two days back is still rising
+    expect(pos[8]).toBe(0); // 72 vs 72: a stall closes the trade
     expect(pos[15]).toBe(0);
   });
 
   it("stays flat until the velocity window has enough history", () => {
     const pos = megaVelocityPosition([90, 95], 60, 50, 5, 1);
     expect(pos).toEqual([0, 0]);
+  });
+});
+
+/** Completed long→flat transitions. An open position at the end is not a trip. */
+function completedTrips(pos: number[]): number {
+  let trips = 0;
+  for (let i = 1; i < pos.length; i++) if (pos[i - 1] === 1 && pos[i] === 0) trips++;
+  return trips;
+}
+
+/** Score that oscillates inside 35–75: above the 25 exit, through the 70 entry. */
+function scoreWave(bars: number, period: number): number[] {
+  return Array.from({ length: bars }, (_, i) => 55 + 20 * Math.sin((2 * Math.PI * i) / period));
+}
+
+describe("Mega Score cadence: regime holds, swing and fast trade the same wave", () => {
+  const wave = scoreWave(160, 10);
+
+  it("ships Fast defaults that exit a stall, not a 20-point drop", () => {
+    const fast = defaultParams(getStrategy("mega_score_fast")!);
+    expect(fast.velMin).toBe(2);
+    expect(fast.velWindow).toBe(5);
+    expect(fast.smooth).toBe(1);
+    expect(fast.entry).toBe(55);
+    expect(fast.exit).toBe(50);
+    expect(fast.trailAtr).toBe(2);
+  });
+
+  it("keeps the 70/25 regime long on a wave that never reaches 25", () => {
+    const pos = megaRegimePosition(wave, 70, 25);
+    expect(pos.some((p) => p === 1)).toBe(true);
+    expect(completedTrips(pos)).toBe(0);
+    expect(pos[pos.length - 1]).toBe(1);
+  });
+
+  it("round-trips the shipped Fast rule on that same wave", () => {
+    const p = defaultParams(getStrategy("mega_score_fast")!);
+    const pos = megaVelocityPosition(wave, p.entry, p.exit, p.velWindow, p.velMin);
+    // A 10-session wave is about two weeks. The rule should close most of them.
+    expect(completedTrips(pos)).toBeGreaterThanOrEqual(8);
+  });
+
+  it("sells Mega Score Swing when the score is weak versus its own window", () => {
+    const pos = megaPercentilePosition(wave, 20, 75, 45);
+    expect(completedTrips(pos)).toBeGreaterThanOrEqual(4);
+    expect(pos.some((p) => p === 0)).toBe(true);
+    expect(pos.some((p) => p === 1)).toBe(true);
+  });
+
+  it("does not trade Swing until the lookback window is full", () => {
+    const pos = megaPercentilePosition([80, 90, 70, 60], 8, 75, 40);
+    expect(pos).toEqual([0, 0, 0, 0]);
+  });
+
+  it("does not buy a Fast reading that fails the old 20-point velocity bar", () => {
+    // ±3 points: the previous velMin of 20 never enters, which is why Fast held.
+    // The shipped bar is 2, so the same wiggle does trade.
+    const wiggle = Array.from({ length: 40 }, (_, i) => 60 + (i % 2 === 0 ? 3 : 0));
+    const stuck = megaVelocityPosition(wiggle, 55, 50, 5, 20);
+    const live = megaVelocityPosition(wiggle, 55, 50, 5, 2);
+    expect(stuck.every((p) => p === 0)).toBe(true);
+    expect(completedTrips(live)).toBeGreaterThanOrEqual(1);
   });
 });
 

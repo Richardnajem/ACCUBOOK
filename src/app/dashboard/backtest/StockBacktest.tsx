@@ -766,6 +766,12 @@ export default function StockBacktest() {
             </div>
 
             <p className="text-[11px] text-[var(--muted)] leading-relaxed mt-3">{baseline.hold}</p>
+            {onBaseline && (
+              <p className="text-[11px] leading-relaxed mt-2 text-amber-700 dark:text-amber-300">
+                At 70/25 the score’s usual floor sits above 25, so a position opened here is usually held for years.
+                Mega Score Swing sells weakness versus the score’s own recent range. Mega Score Fast sells when the rise stalls (about weekly on daily bars).
+              </p>
+            )}
 
             {baseline.error && (
               <p className="mt-2 text-[11px] font-medium text-amber-600 dark:text-amber-400">

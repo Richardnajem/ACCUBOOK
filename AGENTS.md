@@ -52,7 +52,7 @@ Recharts · `xlsx` / `pdf-parse` · Electron.
 | `rotation.ts` | **Portfolio rotation** — the Mega Score used as a buy/sell rule that actually sells: rank a universe by 12-month momentum + score, hold the top N above their 200-day average, sell what drops out. Two risk controls: `regimeExposure` (scale the book while the benchmark is under its 200-day average) and `drawdownStopPct` (equity stop, re-entry on benchmark recovery); `membership` makes the universe point-in-time. `rotationSnapshot()` scores names on their last close for the live signal. Panel: `app/dashboard/backtest/Rotation.tsx`, actions `rotation` / `rotationSignal` in `api/backtest`, holdings panel `app/dashboard/holdings/RotationSignal.tsx`. Pinned by `tests/rotation.test.ts` |
 
 **Measured honestly (point-in-time S&P 500, 2004-12 → 2026-11, 647/993 members with bars, four bear markets):** equal-weight buy & hold +1 185 % / CAGR 12.33 % / DD −55.7 %; top 5 +846 % / 10.77 % / −54.0 %; top 10 +717 % / 10.04 %; top 20 +676 % / 9.78 %; pure momentum top 10 +1 012 % / 11.59 % / −59.6 %; top 10 with half exposure below the 200-day +616 % / 9.38 % / **−33.0 %**. Short window 2019-12 → 2026-11: BH +134 % / 13.0 % / −40.0 % vs rule +122 % / 12.1 % / −36.2 %. **No variant beats equal-weight buy & hold on return.** The earlier +603 % vs +483 % figure was survivor-biased (today's 25 names carried backwards) — never quote it as the rule's edge on the index. The stop alone whipsaws: 10 % made the max drawdown worse. **Sector/industry ETFs (26 funds) re-measured 2026-12-01 on three start dates: only the risk reduction is robust.** 2006-12 start: EW B&H +621 % / 10.41 % / −49.2 %; top 3 mom+score +670 % / 10.77 % / −54.7 %; top 3 with half exposure below the 200-day **+723 % / 11.14 % / Sharpe 0.65 / −36.1 %**; pure momentum top 3 +346 % / 7.78 %. 2005-11 start: B&H +709 % / 10.48 %; top 3 +669 % / 10.22 %; top 3 half +675 % / 10.26 % / −36.1 %. 2007-12 start: B&H +590 % / 10.72 %; top 3 +512 % / 10.02 %; top 3 half +532 % / 10.21 % / −40.8 %. So: the score's rank beats pure momentum by 2.3-3.3 pt of CAGR in every window and half exposure cuts the worst loss to −31…−36 %, but the rule's return edge over B&H flips sign with the start date (+0.4 pt on 2006-12, −0.3 to −0.7 pt on the other two). Never quote one sector window as the rule beating buy & hold. Mid-caps untested (no free PIT S&P 400 list). |
-| `ta.ts`, `strategies.ts`, `backtest-engine.ts` | Technical analysis + backtesting. `strategies.ts` holds the catalogue: the slow **Mega Score Regime** (`mega_score`, 70/25) and the opt-in **Mega Score Fast** (`mega_score_fast`: velocity entry + ATR trailing stop, defaults measured). `backtest-engine.ts` owns the simulation, the trailing-stop exit, and the metrics (incl. the 0-100 risk factor). `ta.ts` also carries the plain least-squares `linearRegression` (fit / slope / R²), Kaufman's adaptive `kama`, the causal `swingAnchors`/`zigzagSwingPosition` and the Fibonacci zone readings built on those anchors (`fibRetracementZone`, `fibExtensionProgress`) — the maths behind the ten indicators added from `GI 11226.xlsx`, pinned by `tests/indicators-gi11226.test.ts`. |
+| `ta.ts`, `strategies.ts`, `backtest-engine.ts` | Technical analysis + backtesting. `strategies.ts` holds the catalogue: the slow **Mega Score Regime** (`mega_score`, 70/25, rarely sells), **Mega Score Swing** (`mega_score_swing`: buy/sell vs the score's own trailing percentile), and **Mega Score Fast** (`mega_score_fast`: velocity entry, stall exit, ATR trail; Dec 2026 defaults target a weekly cadence on daily bars). `backtest-engine.ts` owns the simulation, the trailing-stop exit, and the metrics (incl. the 0-100 risk factor). `ta.ts` also carries the plain least-squares `linearRegression` (fit / slope / R²), Kaufman's adaptive `kama`, the causal `swingAnchors`/`zigzagSwingPosition` and the Fibonacci zone readings built on those anchors (`fibRetracementZone`, `fibExtensionProgress`) — the maths behind the ten indicators added from `GI 11226.xlsx`, pinned by `tests/indicators-gi11226.test.ts`. |
 | `custom-indicators.ts`, `indicator-suggestions.ts` | Indicator definitions. `normalizePastedFormula` turns a formula copied from an indicator site into the sandbox's language (`ta.sma` → `sma`, `close[1]` → `prev(close, 1)`, a numeric `input.int` length → its number) and reports what it cannot express; both formula editors call it on paste. |
 | `mega-indicator.ts`, `mega-score.ts`, `mega-overrides.ts`, `mega-prefs.ts`, `mega-history.ts` | The "mega indicator" scoring system |
 | `mega-calibration.ts` | **Training** the mega system: weights + buy/sell bands fitted on a chronological train window, scored on the held-out tail (coordinate descent over grouped indicators, benchmark-relative objective, trial-count/deflated-Sharpe diagnostic) |
@@ -332,16 +332,23 @@ single ticker or a single month.
 `mega_score_fast` exists so "trade more often?" can be answered with numbers instead
 of intuition. Same harness, 24 tickers × 15 years, 2 bps each way, full window plus
 both held-out tails (108 parameter sets): the slow 70/25 rule makes 0.07 trades per
-ticker per year (+0.01 / +0.01 / +0.08 excess Sharpe) and the best fast cell makes
+ticker per year (+0.01 / +0.01 / +0.08 excess Sharpe) and the best fast cell of that
+sweep (entry 65 / exit 35 / smooth 5 / +20 points over 10 days / trail 4×ATR) makes
 2.71 (46 % win rate, +5.9 % per trade, −0.20 / −0.36 / −0.24). More trades bought a
 real drawdown cut (56 % → 43 %) and paid 20-36 points of Sharpe for it. Two rules
 follow from that:
 
 - **Do not raise the bands to trade more.** Every stricter cell of the 55-85 × 20-50
   grid was measured; looser is the only direction that keeps the rule invested.
-- **Do not ship a fast variant without its measurement.** If the defaults are ever
-  changed, re-run the sweep (temporary harness on cached bars — the numbers are in
-  the comment above `megaScoreFast`) and update the comment and README table with it.
+- **The Dec 2026 Fast defaults are a cadence change, not that sweep.** Shipped Fast
+  is now entry 55 / exit 50 / smooth 1 / +2 points over 5 sessions, and a stall
+  (`velocity <= 0`) closes the trade, with a 2×ATR trail. `mega_score_swing` sells
+  when the score falls under the 45th percentile of its own trailing 63 sessions.
+  Both exist so a backtest buys and sells on ordinary swings. The Oct 2026 Sharpe
+  belongs to the 20-point cell, which is no longer the default. Do not describe
+  the new defaults as having beaten buy & hold — that sweep has not been re-run.
+  `tests/backtest-engine.test.ts` pins the cadence on a synthetic wave: 70/25
+  stays long, Fast and Swing round-trip.
 
 Also measured: on the full window 70/25 closed one trade on 22 of 24 tickers — the
 score never reached 25 on them (floor 23-34), so that rule is buy & hold plus a
@@ -646,17 +653,48 @@ What makes a result believable:
 When the harness is run, record the measured numbers and the date here. Do not
 describe the composite as predictive (or as not predictive) without them.
 
-**Last run: 2026-10-31, SMOKE TEST only** — 10 large caps (JNJ, PG, KO, WMT,
-MSFT, AAPL, INTC, CSCO, XOM, CAT) to prove the SEC + price path, not the full
-40-name universe. 165 symbol-years, 16 filing-year cohorts: pooled AUC **0.485**
-(null band 0.403-0.597, inside), within-symbol AUC 0.477, mean IC **+0.056** with
-t 0.50 and 44 % of cohorts positive, top-minus-bottom bucket **−2.9 pt**. It does
-not clear the bar, but ten names cannot resolve this question — re-run
-`npm run test:fundamentals` on the whole universe and replace these numbers
-before quoting any of them. The pipe is proven; the study is still open. Known
-limits, printed by the harness itself: today's large caps carry survivorship bias,
-non-USD filers are excluded (the score has no FX step), and prior-year inputs may
-include later restatements.
+**Last run: 2026-12-07 — FULL UNIVERSE (41 names requested, 34 scored).**
+`npm run test:fundamentals`, default universe and windows (15Y prices, up to 20
+fiscal years), 36 s wall clock. **474 symbol-year observations · 34 symbols · 17
+filing-year cohorts · 2009-03-27 → 2025-11-29.** Mean 12-month return across the
+sample **+18.3 %** (the cohort drift every bucket starts from).
+
+| bucket | score range | n | mean 12m | median | % up | mean excess |
+|---|---|---|---|---|---|---|
+| Q1 | 21–62 | 96 | +17.8 % | +12.7 % | 76 % | −0.9 pt |
+| Q2 | 63–73 | 101 | +18.9 % | +13.2 % | 82 % | +0.8 pt |
+| Q3 | 74–78 | 89 | +22.1 % | +18.6 % | 76 % | +3.3 pt |
+| Q4 | 79–85 | 97 | +15.0 % | +10.9 % | 72 % | −1.8 pt |
+| Q5 | 86–100 | 91 | +18.1 % | +13.4 % | 85 % | −1.2 pt |
+
+- **Pooled AUC 0.504**, null band 0.448–0.552 → **inside** the band.
+- **Within-symbol AUC 0.507** (each symbol's own mean year removed).
+- **Mean cross-sectional IC −0.005**, 17 cohorts, 65 % positive, **t −0.12**.
+- **Top bucket minus bottom bucket +0.2 pt.**
+- **VERDICT: DOES NOT CLEAR the bar** (needs AUC outside the band *and* IC with
+t ≥ 2 and most cohorts positive). The middle bucket's +3.3 pt is not a pattern:
+the ordering reverses either side of it and the top bucket is below the mean.
+
+The sample is now large enough to say something: **on this universe and window
+the 0–100 composite carries no measurable information about the next 12 months.**
+Do not describe it as predictive. This does not prove it is worthless in every
+use (it is a quality checkbox, not a return model), but it cannot be sold as a
+selector.
+
+Skipped (7 of 41) — recorded because the exclusions shape the sample:
+`PFE`, `NKE`, `JPM`, `BAC`, `WFC`, `GS` scored none of their fiscal years
+(`composite unavailable (too few scored inputs)`), and `XOM` returned 0 annual
+statements under its mapped CIK (the successor-registrant case documented under
+research data rules — the 10-Ks live under CIK 34088). The financials fail for a
+structural reason: the composite has no bank-specific inputs (net interest
+margin, loan-loss cover), so it abstains rather than guessing — keep that
+abstention.
+
+The earlier 2026-10-31 smoke test (10 names, 165 symbol-years, AUC 0.485, IC
++0.056 at t 0.50) is superseded; it proved the pipe, not the question. Known
+limits, printed by the harness itself: today's large caps carry survivorship
+bias, non-USD filers are excluded (the score has no FX step), and prior-year
+inputs may include later restatements.
 
 ## Gotchas
 
@@ -679,6 +717,8 @@ with the normal 30. If the snapshot fails, it is logged to the console and the
 update still proceeds.
 
 ## Release rule (mandatory)
+
+`release.bat` in this folder runs these steps for you (`--help` lists the flags: `--yes`, `--build-only`, `--no-deploy`, `--check`).
 
 `npm run release:patch` is the only sanctioned route. It bumps `package.json` and
 `package-lock.json`, commits `Release X`, tags `vX`, pushes branch and tag, and the tag

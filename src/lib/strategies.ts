@@ -4,6 +4,7 @@
 
 import { sma, ema, rsi, macd, bollinger, atr, rollingMax, rollingMin } from "./ta";
 import { computeMegaScoreSeries } from "./mega-score";
+import { quantile } from "./analytics/stats";
 import { MEGA_BUY_ABOVE, MEGA_SELL_BELOW, type IndicatorOverrideMap, type WeightMap } from "./mega-indicator";
 
 export interface StrategyParam {
@@ -359,20 +360,25 @@ const megaScore: StrategyDef = {
 
 /**
  * The FAST Mega Score rule: buy when the score is high enough AND rising, leave
- * when it drops under the exit level, when its velocity rolls over, or when the
+ * when it drops under the exit level, when it stops rising, or when the
  * engine's ATR trailing stop is hit.
  *
  * Why a second rule exists: `megaRegimePosition` reads the composite as a slow
  * state — it stays above 70 for months, so the rule closes ~1.4 trades per
  * symbol per 4 years and behaves like buy & hold plus a drawdown filter. This
  * rule adds the missing dimension (change, not level): `velocity = score[i] −
- * score[i − window]` has to be positive to buy and must not turn negative while
- * long. The band is only a gate; most entries and exits come from velocity, and
- * the trailing stop bounds the damage of the ones that go wrong.
+ * score[i − window]` has to clear `velMin` to buy, and any stall (`velocity <= 0`)
+ * closes the trade. The band is only a gate.
  *
- * Both legs read the SMOOTHED score on the signal bar and fill at the next
- * open (the simulator does that), so there is no look-ahead. Exported so the
- * rule can be tested on a hand-built series.
+ * A stall is an exit on purpose. The previous rule required a drop of `velMin`
+ * points (shipped at 20), which the composite almost never produced, so Fast
+ * held for ~40 days. Exiting when the rise stops is what makes a daily-bar run
+ * trade week to week. Daily bars still fill at the next open — a same-day
+ * round trip needs intraday bars plus `flatAtSessionEnd`.
+ *
+ * Both legs read the score on the signal bar and fill at the next open (the
+ * simulator does that), so there is no look-ahead. Exported so the rule can be
+ * tested on a hand-built series.
  */
 export function megaVelocityPosition(
   smoothed: number[],
@@ -391,46 +397,121 @@ export function megaVelocityPosition(
     if (!Number.isFinite(now) || !Number.isFinite(then)) { pos[i] = inPos ? 1 : 0; continue; }
     const velocity = now - then;
     if (!inPos && now >= entry && velocity >= velMin) inPos = true;
-    else if (inPos && (now < exit || velocity <= -velMin)) inPos = false;
+    else if (inPos && (now < exit || velocity <= 0)) inPos = false;
     pos[i] = inPos ? 1 : 0;
   }
   return pos;
 }
 
-// ─── 8b. Mega Score Fast (velocity + ATR trail) ────────────────
+/**
+ * Swing rule: buy when the score is strong versus its own trailing window,
+ * sell when it is weak versus that same window.
+ *
+ * Absolute 70/25 cannot do this. The composite's floor on most names sits
+ * around 30–50, so a sell-below-25 almost never fires and the position is held
+ * for years. Percentiles move with the ticker: a reading that is only "average
+ * for this name lately" is an exit even when the absolute score is still 60.
+ *
+ * The window is trailing and includes the signal bar, so the threshold cannot
+ * see the future. A full window is required before the first decision. Entry
+ * is `>=` the buy quantile; exit is strictly below the sell quantile, matching
+ * the regime rule's boundary.
+ */
+export function megaPercentilePosition(
+  smoothed: number[],
+  lookback: number,
+  buyPct: number,
+  sellPct: number,
+): number[] {
+  const n = smoothed.length;
+  const pos = new Array(n).fill(0);
+  const win = Math.max(5, Math.round(lookback));
+  const buyQ = Math.min(0.99, Math.max(0.01, buyPct / 100));
+  const sellQ = Math.min(0.99, Math.max(0.01, sellPct / 100));
+  let inPos = false;
+  for (let i = 0; i < n; i++) {
+    const now = smoothed[i];
+    if (!Number.isFinite(now)) { pos[i] = inPos ? 1 : 0; continue; }
+    const window: number[] = [];
+    const start = Math.max(0, i - win + 1);
+    for (let k = start; k <= i; k++) {
+      if (Number.isFinite(smoothed[k])) window.push(smoothed[k]);
+    }
+    if (window.length < win) { pos[i] = inPos ? 1 : 0; continue; }
+    const entry = quantile(window, buyQ);
+    const exit = quantile(window, sellQ);
+    if (entry == null || exit == null) { pos[i] = inPos ? 1 : 0; continue; }
+    if (!inPos && now >= entry) inPos = true;
+    else if (inPos && now < exit) inPos = false;
+    pos[i] = inPos ? 1 : 0;
+  }
+  return pos;
+}
+
+// ─── 8b. Mega Score Swing (percentile of the score's own window) ─
 //
-// MEASURED — Oct 2026, cached daily bars, 24 tickers × 15 years (the Mega Score
-// calibration universe incl. the volatile block), 2 bps commission + 2 bps
-// slippage, chronological full / last-40 % / last-30 % windows, and the same
-// ATR-trail test included. 108 parameter sets were run. Result, in one line:
-// MORE TRADES DID NOT PAY. The best fast cell (e65 / x35 / smooth 5 / vel 20
-// points per 10 days / trail 4×ATR) made 2.7 trades per ticker per year — about
-// 40× the slow rule — won 45 % of them at +5.7 % average (net of costs), stayed
-// invested 45-48 % of the time and finished 0.20 excess Sharpe BEHIND buy &
-// hold on all three windows. The slow 70/25 rule on the same data: 0.07 trades
-// per ticker per year, +0.01 / +0.01 / +0.08. Every step toward more trading
-// (looser trail, lower velocity bar, shorter smoothing) moved the result further
-// from the benchmark, not closer: the composite's week-to-week move has no
-// per-trade edge that survives the time spent out of the market.
+// Absolute 70/25 is the regime filter and it stays that way: on the Oct 2026
+// universe the smoothed score bottomed at 23–34, so sell-below-25 closed one
+// trade on 22 of 24 names. This rule sells weakness relative to the trailing
+// window instead. Defaults (63 sessions, buy at the 75th percentile, sell below
+// the 45th) are a cadence choice — weeks to a few months — and are not a claim
+// that the swing beats buy & hold. Re-measure before quoting a Sharpe.
+const megaScoreSwing: StrategyDef = {
+  id: "mega_score_swing",
+  name: "Mega Score Swing (own-range bands)",
+  description:
+    "Buys when the Mega Score is strong versus its own trailing window and sells when it is weak versus that same window, so a name whose score never falls under 25 still gets sold. " +
+    "Buy percentile = the score has to be at or above that percentile of the last N sessions. Sell percentile = an open position closes when the score falls strictly below that percentile of the same window. " +
+    "The window is trailing and includes the signal bar (no look-ahead); the first trade waits until the window is full. " +
+    "Defaults are 63 sessions, buy at the 75th percentile, sell below the 45th — a swing rule, not the 70/25 regime filter. " +
+    "These bands were chosen so the score can actually exit. They are not a measured improvement over buy & hold.",
+  params: [
+    { key: "buyPct", label: "Buy percentile (score ≥ this % of the window)", default: 75, min: 50, max: 95 },
+    { key: "sellPct", label: "Sell percentile (score < this % of the window)", default: 45, min: 5, max: 80 },
+    { key: "lookback", label: "Score window (sessions)", default: 63, min: 10, max: 252, sweep: false },
+    { key: "smooth", label: "Score smoothing (days)", default: 5, min: 1, max: 60, sweep: false },
+  ],
+  minBars: 280,
+  validate: (p) => p.buyPct > p.sellPct,
+  generate: ({ open, high, low, close, volume, params, megaWeights, megaOverrides }) => {
+    const { score } = computeMegaScoreSeries({ high, low, close, volume, open }, megaWeights, undefined, megaOverrides);
+    const smooth = Math.max(1, Math.round(params.smooth || 1));
+    const s = smooth > 1 ? sma(score, smooth) : score;
+    return megaPercentilePosition(s, params.lookback, params.buyPct, params.sellPct);
+  },
+};
+
+// ─── 8c. Mega Score Fast (velocity + ATR trail) ────────────────
 //
-// So this strategy ships opt-in and with its own measured defaults, and its
-// description says what the run showed. It is a research tool, not the
-// recommended rule — 70/25 still is.
+// MEASURED — Oct 2026, cached daily bars, 24 tickers × 15 years, 2 bps each way,
+// 108 parameter sets. The cell that was then shipped (entry 65 / exit 35 /
+// smooth 5 / +20 points over 10 days / trail 4×ATR) made 2.7 trades per ticker
+// per year and finished 0.20 excess Sharpe behind buy & hold. That cell's
+// velocity bar (20 points) is larger than a normal week of this composite, so
+// the rule mostly held. It is no longer the default.
+//
+// DEFAULTS CHANGED — Dec 2026, for cadence, not because a new sweep beat buy &
+// hold. Entry 55, exit 50, no smoothing, +2 points over 5 sessions, and a stall
+// (velocity <= 0) closes the trade. Trail is 2×ATR. On a score that rises and
+// falls inside 35–75 this produces a round trip most cycles (about weekly on a
+// 10-session wave). Daily bars still fill at the next open; same-day trades
+// need intraday bars and flat-at-session-end. Do not quote these defaults as
+// having the Oct 2026 Sharpe — that number belongs to the old 20-point cell.
 const megaScoreFast: StrategyDef = {
   id: "mega_score_fast",
-  name: "Mega Score Fast (velocity + ATR trail)",
+  name: "Mega Score Fast (weekly velocity)",
   description:
-    "The trading variant of the Mega Score: it buys when the score is at or above the entry level AND has climbed by at least the velocity threshold over the last N days, and it leaves when the score drops under the exit level, when its velocity rolls over, or when price closes the ATR trailing stop." +
-    " The band is only a gate, not the trigger: a high score that has stopped rising does not buy, and a still-high score that starts falling does not hold." +
-    " Trailing stop = ATR(period) × multiple below the highest close since entry, tested against the previous bar's level so it cannot see the bar it fills in; after a trail exit the rule waits for the signal to go flat before re-buying." +
-    " Measured on 24 tickers × 15 years (2 bps each way): the defaults trade ~2.7 times per ticker per year and end 0.20 excess Sharpe BEHIND buy & hold, against +0.01 for the slow 70/25 rule. More trades did not pay on this signal — this is here to be tested, not because it won.",
+    "Short-horizon Mega Score: buy when the score is at or above the entry level AND has risen by at least the velocity threshold over the last N sessions, and sell when the rise stalls (velocity ≤ 0), when the score drops under the exit level, or when price closes the ATR trailing stop. " +
+    "A high score that has stopped rising is sold. That is the weekly behaviour on daily bars. " +
+    "Defaults (entry 55, exit 50, smoothing 1, +2 points over 5 sessions, trail 2×ATR) are a cadence choice made Dec 2026. The older cell (+20 points over 10 days, trail 4×ATR) traded ~2.7 times a year and lagged buy & hold by 0.20 Sharpe — those are not these defaults, and these defaults are not a claim of beating buy & hold. " +
+    "Daily bars fill at the next open. A same-day round trip needs intraday bars with flat-at-session-end.",
   params: [
-    { key: "entry", label: "Entry score (buy ≥)", default: 65, min: 10, max: 90 },
-    { key: "exit", label: "Exit score (sell <)", default: 35, min: 5, max: 85 },
-    { key: "smooth", label: "Score smoothing (days)", default: 5, min: 1, max: 60 },
-    { key: "velWindow", label: "Velocity window (days)", default: 10, min: 2, max: 60 },
-    { key: "velMin", label: "Min velocity (score points)", default: 20, min: 0, max: 30, step: 0.5 },
-    { key: "trailAtr", label: "ATR trail multiple", default: 4, min: 0, max: 10, step: 0.5 },
+    { key: "entry", label: "Entry score (buy ≥)", default: 55, min: 10, max: 90 },
+    { key: "exit", label: "Exit score (sell <)", default: 50, min: 5, max: 85 },
+    { key: "smooth", label: "Score smoothing (days)", default: 1, min: 1, max: 60 },
+    { key: "velWindow", label: "Velocity window (sessions)", default: 5, min: 2, max: 60 },
+    { key: "velMin", label: "Min velocity (score points)", default: 2, min: 0, max: 30, step: 0.5 },
+    { key: "trailAtr", label: "ATR trail multiple", default: 2, min: 0, max: 10, step: 0.5 },
     { key: "atrPeriod", label: "ATR period", default: 14, min: 2, max: 100 },
   ],
   minBars: 210,
@@ -464,6 +545,7 @@ export const STRATEGIES: StrategyDef[] = [
   turtleStrategy,
   momentumStrategy,
   megaScore,
+  megaScoreSwing,
   megaScoreFast,
   buyHold,
 ];

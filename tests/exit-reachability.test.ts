@@ -52,6 +52,7 @@ describe("smoothsScore", () => {
   it("is the single rule for which strategies read the smoothed composite", () => {
     expect(smoothsScore("mega_score")).toBe(true);
     expect(smoothsScore("mega_score_fast")).toBe(true);
+    expect(smoothsScore("mega_score_swing")).toBe(true);
     expect(smoothsScore("buy_hold")).toBe(false);
     expect(smoothsScore("sma_cross")).toBe(false);
   });

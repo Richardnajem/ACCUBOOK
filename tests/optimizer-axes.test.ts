@@ -16,6 +16,14 @@ describe("optimizer axes", () => {
     expect(keys).not.toContain("confirm");
   });
 
+  it("sweeps Swing percentiles, not the lookback window", () => {
+    const axes = optimizerAxes(getStrategy("mega_score_swing")!);
+    const keys = [axes.x.key, axes.y.key, axes.z?.key].filter(Boolean);
+    expect(keys).toContain("buyPct");
+    expect(keys).toContain("sellPct");
+    expect(keys).not.toContain("lookback");
+  });
+
   it("keeps sweeping the fast rule's own tuning params", () => {
     const axes = optimizerAxes(getStrategy("mega_score_fast")!);
     expect(axes.x.key).toBeTruthy();
