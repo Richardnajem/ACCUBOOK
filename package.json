@@ -1,6 +1,6 @@
 {
   "name": "stockfolio",
-  "version": "2.4.14",
+  "version": "2.4.15",
   "private": true,
   "description": "Stockfolio — local-first portfolio manager by Richard Najem",
   "author": "Richard Najem <richard2.najem@gmail.com>",
@@ -13,6 +13,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
+    "db:check": "node scripts/db-check.cjs",
     "test:calibrate": "cross-env MEGA_LIVE=1 vitest run tests/mega-calibration-live.test.ts --disableConsoleIntercept",
     "test:filters": "cross-env LOSS_SWEEP=1 vitest run tests/loss-filter-sweep.test.ts --disableConsoleIntercept",
     "test:exit": "cross-env EXIT_SWEEP=1 vitest run tests/exit-smooth-sweep.test.ts --disableConsoleIntercept",

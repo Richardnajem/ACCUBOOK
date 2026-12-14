@@ -99,6 +99,7 @@ Recharts · `xlsx` / `pdf-parse` · Electron.
 npm install
 npm run dev            # web dev server
 npm test               # vitest (340+ tests)
+npm run db:check       # read-only ledger check: replay per symbol, duplicate rows, missing bars
 npm run build          # next build
 npm run dev:electron   # Next + Electron together
 npm run build:electron # packaged desktop app
